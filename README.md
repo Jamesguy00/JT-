@@ -2,7 +2,58 @@
 
 JT- is a general-purpose programming language. A learner should be able to read a program and understand an error the first time they see it. A programmer should be able to write real programs in JT- alone: typed functions, collections, strings, files, errors, modules, a REPL, and a way to run files and tests.
 
-The tree-walk interpreter in this repository is the start of that language. `SPEC.md` describes what runs today. `ROADMAP.md` lists what is done and what is still to build.
+## Getting started
+
+Install `jtminus` with one command. Rust is not required.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Jamesguy00/JT-/main/install.sh | sh
+```
+
+Save this as `hello.jtm`:
+
+```jtm
+print("hello");
+```
+
+Run it:
+
+```bash
+jtminus run hello.jtm
+```
+
+Start the REPL:
+
+```bash
+jtminus
+```
+
+The prompt is `> `. With no arguments, `jtminus` reads one entry at a time and prints a value that is not `()`.
+
+The installer downloads a release binary for macOS arm64, macOS x86_64, or Linux x86_64, checks `SHA256SUMS`, and copies `jtminus` to `/usr/local/bin` when that directory is writable. Otherwise it uses `~/.local/bin` and prints the `export PATH=...` line to add. Pin a release with `JTMINUS_TAG=v0.1.0`.
+
+### Homebrew
+
+```bash
+brew tap Jamesguy00/JT- https://github.com/Jamesguy00/JT-
+brew install jtminus
+```
+
+The formula is `Formula/jtminus.rb`. It points at the same release tarballs. `sha256` lines match `SHA256SUMS` after the release workflow records them.
+
+### From source
+
+From a clone of this repository:
+
+```bash
+cargo install --path crates/jtminus-cli
+```
+
+That builds the `jtminus` binary and installs it with Cargo. Use it on a machine that has no published build, or before the first release tag exists.
+
+The one-line installer and Homebrew download assets from a GitHub Release. Those assets exist after this branch is on `main` and a version tag such as `v0.1.0` or `v0.4.0` has been pushed. The tag starts `.github/workflows/release.yml`, which builds the three binaries, uploads the tarballs and `SHA256SUMS`, and records the checksums in `Formula/jtminus.rb` on `main`.
+
+`SPEC.md` describes what runs today. `ROADMAP.md` lists what is done and what is still to build.
 
 ## Goal
 
@@ -49,6 +100,8 @@ print(fib(10));
 `examples/fibonacci.jtm` is that program. `examples/sieve.jtm` builds the primes below 30 with arrays, `push`, and `len`. `examples/shapes.jtm`, `examples/result.jtm`, and `examples/option.jtm` show structs, enums, and `?`. `examples/tiny.jtm` is a small language implemented in JT-, and `examples/sample.tiny` is a program in that language.
 
 ## Commands
+
+From a clone, Cargo runs the same binary while you work on JT-:
 
 ```bash
 cargo run -p jtminus-cli -- run examples/arithmetic.jtm
