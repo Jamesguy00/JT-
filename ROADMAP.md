@@ -18,7 +18,7 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] A hosted language. `examples/tiny.jtm` interprets numbers, `+ - * /`, parentheses, names, `let`, and `//` comments. Names are a `Map`. `examples/tiny_run.jtm` reads `examples/sample.tiny` and prints `64`. `jtminus test examples/tiny.jtm` runs the suite.
 - [x] Install without Rust. `install.sh` checks `SHA256SUMS` and installs to `/usr/local/bin` or `~/.local/bin`. A version tag builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64. `Formula/jtminus.rb` is the Homebrew tap. `jtminus --version`, `jtminus update`, and `jtminus uninstall` are commands. `LICENSE` is MIT. `.github/workflows/ci.yml` checks format, clippy, and tests on Linux, macOS, and Windows.
 - [x] Everyday language. A task name and a method are values. A closure may take type parameters. Text compares with `<`, `<=`, `>`, and `>=`. `table[key: value]` is a literal, and `each` walks a table's keys. `open "pkg"` loads `pkg.jtm` or `pkg/mod.jtm`, and calls check opened parameter types. `jtminus lsp` completes names, jumps to definitions, and highlights tokens.
-- [x] Seal, chosen on 17 December 2026. The surface is `task`, `hold`, `ask`, `each`, `form`, `choice`, `pick`, and `note`. `SPEC.md` describes that spelling. `shared` and `sharing` are parsed and not yet enforced.
+- [x] Seal, chosen on 17 December 2026. The surface is `task`, `hold`, `ask`, `each`, `form`, `choice`, `pick`, and `note`. `SPEC.md` describes that spelling. A file that marks a name `shared` publishes only its shared names. `sharing` narrows one `open`.
 
 That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, and an installer. The JT- compiler itself is still the Rust code in this repository. macOS builds are not signed or notarized.
 
@@ -26,7 +26,7 @@ That is a typed language with files, strings, maps, tests, formatting, a bytecod
 
 Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`. Decisions that the language leaves open are recorded in `DECISIONS.md`.
 
-1. **Core language.** Traits, generic constraints, iterators, modules with visibility, a custom error type, and the number, mutability, memory, and macro decisions written in `SPEC.md` and `DECISIONS.md`.
+1. **Core language.** Traits, generic constraints, iterators, a custom error type, and the number, mutability, memory, and macro decisions written in `SPEC.md` and `DECISIONS.md`. `shared` is the visibility rule.
 2. **Standard library, tooling, performance, and the learner book.**
 3. **Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
 4. **Self-host the JT- compiler.** A program written in JT- that reads JT- source, checked against the Rust engine. `examples/tiny.jtm` is the first hosted language. The compiler remains the Rust crates until that proof passes.
@@ -78,7 +78,7 @@ A closure is `task (params) type.` body `.task`. It copies every outer binding i
 
 These are the present gaps. The build order is in "Still to build".
 
-- There is no promise, iterator protocol, enforced module visibility, or custom error type yet. `or back` only unwraps `maybe` and `outcome`.
+- There is no promise, iterator protocol, or custom error type yet. `shared` is the visibility rule. `or back` only unwraps `maybe` and `outcome`.
 - `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` completes names, jumps to definitions in the same file, and highlights Seal tokens. `jtminus fmt` keeps `note` comments that sit outside strings and reprints the rest in a stable layout.
 - A form field is resolved from the value's known shape. Annotate a `hold` when the value comes back from `outcome`, as `examples/tiny.jtm` does with `hold step: Step`.
 - The JT- compiler and virtual machine are the Rust crates. `examples/tiny.jtm` is a separate interpreter that those crates run.

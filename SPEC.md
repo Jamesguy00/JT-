@@ -136,7 +136,7 @@ open "path".
 open "path" sharing a, b.
 ```
 
-`open` is a top-level item. The path is relative to the file that contains it. A path with no extension also tries `path.jtm` and then `path/mod.jtm`. The opened file is type-checked and run once, and its tasks, forms, and choices become visible. `sharing` is stored. Filtering the published names is the modules work still on the roadmap, so a file still publishes every name it defines. Calls check the opened task's parameter and result types. A file already on the open stack is an `import cycle`. `shared` may stand in front of `task`, `form`, or `choice`. It is stored and not yet used to hide a name.
+`open` is a top-level item. The path is relative to the file that contains it. A path with no extension also tries `path.jtm` and then `path/mod.jtm`. The opened file is type-checked and run once. Calls check the opened task's parameter and result types. A file already on the open stack is an `import cycle`. `shared` may stand in front of `task`, `form`, or `choice`. When a file marks at least one name `shared`, an opener sees only those names. When it marks none, the opener sees every name that file defines. `open "path" sharing a, b.` keeps only those names, and a name that is not published is `` `a` is not shared by `path` ``. A name the opener does not see is an undefined variable. The opened file itself can still call its private names.
 
 ## Standard library
 

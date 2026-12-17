@@ -23,6 +23,29 @@ pub use bytecode::Bytecode;
 pub use interpret::{Backend, Output, TreeWalk};
 pub use jtminus_resolve::{index_names, NameAt, NameUse};
 
+fn exported_bindings(ast: &jtminus_syntax::Ast, chunk: &ResolvedChunk) -> HashMap<String, Extern> {
+    let mut marked = HashSet::new();
+    let mut any = false;
+    for function in ast.functions.iter().filter(|function| function.shared) {
+        any = true;
+        marked.insert(function.name.clone());
+    }
+    for form in ast.structs.iter().filter(|form| form.shared) {
+        any = true;
+        marked.insert(form.name.clone());
+    }
+    for choice in ast.enums.iter().filter(|choice| choice.shared) {
+        any = true;
+        marked.insert(choice.name.clone());
+    }
+    chunk
+        .new_bindings
+        .iter()
+        .filter(|(name, _)| !any || marked.contains(name))
+        .map(|(name, binding)| (name.clone(), *binding))
+        .collect()
+}
+
 fn import_candidate(dir: &Path, import_path: &str) -> PathBuf {
     let direct = dir.join(import_path);
     if direct.is_file() {
@@ -350,6 +373,11 @@ pub struct Session {
     enums: Vec<EnumDef>,
     loading: Vec<PathBuf>,
     loaded: HashSet<PathBuf>,
+    /// Names a loaded file publishes. A file that marks nothing `shared`
+    /// publishes every name it defines. A file that marks one publishes only
+    /// the marked names.
+    module_exports: HashMap<PathBuf, HashMap<String, Extern>>,
+    pending_exports: HashMap<String, Extern>,
     /// When set, chunks run on the bytecode VM. Tests can turn it off to
     /// compare with the tree walk.
     vm: bool,
@@ -386,6 +414,8 @@ impl Session {
             enums: Vec::new(),
             loading: Vec::new(),
             loaded: HashSet::new(),
+            module_exports: HashMap::new(),
+            pending_exports: HashMap::new(),
             vm: true,
             env: ExecEnv {
                 globals: Vec::new(),
@@ -529,7 +559,7 @@ impl Session {
         import_path: &str,
         span: Span,
         execute: bool,
-    ) -> Result<(), EvalError> {
+    ) -> Result<HashMap<String, Extern>, EvalError> {
         let child = import_candidate(dir, import_path);
         let path = child.canonicalize().unwrap_or(child);
         if self.loading.iter().any(|item| item == &path) {
@@ -538,8 +568,8 @@ impl Session {
                 format!("import cycle involving {}", path.display()),
             )]));
         }
-        if self.loaded.contains(&path) {
-            return Ok(());
+        if let Some(exports) = self.module_exports.get(&path).cloned() {
+            return Ok(exports);
         }
         let source = std::fs::read_to_string(&path).map_err(|_| {
             EvalError::Diagnostics(vec![Diagnostic::error(
@@ -548,22 +578,30 @@ impl Session {
             )])
         })?;
         let child_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let baseline = self.names.clone();
         self.loading.push(path.clone());
         let result = self.analyze(&source, &child_dir, execute);
         self.loading.pop();
         match result {
             Ok(_) => {
+                let exports = std::mem::take(&mut self.pending_exports);
+                self.module_exports.insert(path.clone(), exports.clone());
                 self.loaded.insert(path);
-                Ok(())
+                self.names = baseline;
+                Ok(exports)
             }
-            Err(error) => Err(EvalError::Diagnostics(vec![Diagnostic::error(
-                span,
-                format!(
-                    "error in {}:\n{}",
-                    import_path,
-                    error.render(import_path, &source)
-                ),
-            )])),
+            Err(error) => {
+                self.names = baseline;
+                self.pending_exports.clear();
+                Err(EvalError::Diagnostics(vec![Diagnostic::error(
+                    span,
+                    format!(
+                        "error in {}:\n{}",
+                        import_path,
+                        error.render(import_path, &source)
+                    ),
+                )]))
+            }
         }
     }
 
@@ -575,8 +613,33 @@ impl Session {
         let ast = parse(source).map_err(|error| {
             EvalError::Diagnostics(vec![Diagnostic::error(error.span, error.message)])
         })?;
+        let baseline = self.names.clone();
+        let mut allow: HashMap<String, Extern> = HashMap::new();
         for import in &ast.imports {
-            self.load_import(dir, &import.path, import.span, execute)?;
+            let exports = self.load_import(dir, &import.path, import.span, execute)?;
+            let names = match &import.sharing {
+                None => exports.keys().cloned().collect::<Vec<_>>(),
+                Some(list) => {
+                    for name in list {
+                        if !exports.contains_key(name) {
+                            return Err(EvalError::Diagnostics(vec![Diagnostic::error(
+                                import.span,
+                                format!("`{name}` is not shared by `{}`", import.path),
+                            )]));
+                        }
+                    }
+                    list.clone()
+                }
+            };
+            for name in names {
+                if let Some(binding) = exports.get(&name) {
+                    allow.insert(name, *binding);
+                }
+            }
+        }
+        self.names = baseline;
+        for (name, binding) in &allow {
+            self.names.insert(name.clone(), *binding);
         }
         let seed = ResolveSeed {
             bindings: self
@@ -605,6 +668,7 @@ impl Session {
             .collect();
         // A chunk that fails type checking is not executed.
         jtminus_resolve::typecheck(&chunk).map_err(EvalError::Diagnostics)?;
+        self.pending_exports = exported_bindings(&ast, &chunk);
         if !execute {
             self.install(&chunk);
             return Ok(Value::Unit);
@@ -1212,6 +1276,40 @@ task outer () whole.
 show outer()."#)
         .unwrap();
         assert_eq!(output, "42\n15\nhi\n4\n7\n");
+    }
+
+    #[test]
+    fn shared_names_are_what_an_open_can_see() {
+        let dir = scratch_dir("shared");
+        fs::write(
+            dir.join("lib.jtm"),
+            r#"task secret () whole.
+  1
+.secret
+shared task public () whole.
+  secret() + 1
+.public
+"#,
+        )
+        .unwrap();
+        let mut session = Session::new();
+        assert_eq!(
+            session
+                .eval_in(r#"open "lib.jtm". public()"#, &dir)
+                .unwrap(),
+            Value::Int(2)
+        );
+        let hidden = Session::new().eval_in(r#"open "lib.jtm". secret()"#, &dir);
+        let message = hidden
+            .unwrap_err()
+            .render("main.jtm", r#"open "lib.jtm". secret()"#);
+        assert!(message.contains("undefined variable"), "{message}");
+        let selective = Session::new().eval_in(r#"open "lib.jtm" sharing public. public()"#, &dir);
+        assert_eq!(selective.unwrap(), Value::Int(2));
+        let refused = Session::new().eval_in(r#"open "lib.jtm" sharing secret. 0"#, &dir);
+        let message = refused.unwrap_err().render("main.jtm", "open");
+        assert!(message.contains("is not shared"), "{message}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
