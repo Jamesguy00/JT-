@@ -79,7 +79,7 @@ The one-line installer and Homebrew download assets from a GitHub Release. Those
 
 ## What works today
 
-- Types: `whole`, `real`, `flag`, `text`, `none`, lists, task types, forms, choices, `maybe of T`, `outcome of T, E`, and generic tasks, forms, and choices.
+- Types: `whole`, `real`, `flag`, `text`, `none`, lists, task types, forms, choices, `maybe of T`, `outcome of T, E`, `pair of A, B`, and generic tasks, forms, and choices. `promise` / `fulfill` and `T: Show` share behaviour. `each` walks a form that fulfills `Next`. `error` and `fail` name a custom failure.
 - Control flow: `ask`, `repeat`, `each`, `skip`, `leave`, exhaustive `pick`, and `or back`.
 - Tasks, methods, and closures that capture by value. A task name and a bound method are values. A closure may take type parameters, as in `task <T> (x: T) T.` ... `.task`.
 - `open "file.jtm".`, loaded once, with cycles rejected. A path without an extension also loads `name.jtm` or `name/mod.jtm`. Calls check the opened parameter types. A file that marks any name `shared` publishes only those names. `sharing` narrows one `open`.
@@ -93,10 +93,12 @@ The one-line installer and Homebrew download assets from a GitHub Release. Those
 
 These are the gaps between this implementation and a language you would reach for the way you reach for Python or Rust. The order is the build order.
 
-1. **Core language.** Traits, generic constraints, iterators, modules with visibility, and the number, mutability, memory, and macro decisions in `DECISIONS.md`.
-2. **Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
+1. **Standard library, tooling, performance, and the learner book.**
+2. **Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
+3. **Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
+4. **A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
 
-The next piece of work is the core language in `ROADMAP.md`.
+The next piece of work is the standard library in `ROADMAP.md`.
 
 ## A first program
 

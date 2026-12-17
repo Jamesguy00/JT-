@@ -4,9 +4,9 @@
 //! item. The printer does not try to keep the original spacing.
 
 use crate::ast::{
-    AssignTarget, Ast, BinaryOp, EnumDecl, ExprId, ExprKind, FieldDecl, Function, Import,
-    InterpPart, MatchArm, Param, Pattern, StmtId, StmtKind, StructDecl, TypeExpr, UnaryOp,
-    VariantDecl,
+    AssignTarget, Ast, BinaryOp, EnumDecl, ExprId, ExprKind, FieldDecl, FulfillDecl, Function,
+    Import, InterpPart, MatchArm, Param, Pattern, PromiseDecl, StmtId, StmtKind, StructDecl,
+    TypeExpr, UnaryOp, VariantDecl,
 };
 use crate::parse;
 use crate::token::SyntaxError;
@@ -39,6 +39,12 @@ fn print_ast(ast: &Ast, source: &str) -> String {
     for function in &ast.functions {
         items.push((function.span.start, Item::Function(function)));
     }
+    for promise in &ast.promises {
+        items.push((promise.span.start, Item::Promise(promise)));
+    }
+    for fulfill in &ast.fulfills {
+        items.push((fulfill.span.start, Item::Fulfill(fulfill)));
+    }
     for stmt in &ast.top_stmts {
         let span = ast.stmt(*stmt).span.start;
         items.push((span, Item::Stmt(*stmt)));
@@ -57,6 +63,8 @@ fn print_ast(ast: &Ast, source: &str) -> String {
             Item::Struct(decl) => printer.struct_decl(decl),
             Item::Enum(decl) => printer.enum_decl(decl),
             Item::Function(function) => printer.function(function),
+            Item::Promise(promise) => printer.promise(promise),
+            Item::Fulfill(fulfill) => printer.fulfill(fulfill),
             Item::Stmt(stmt) => printer.stmt(stmt),
             Item::Tail(expr) => printer.expr(expr, 0),
         }
@@ -74,6 +82,8 @@ enum Item<'a> {
     Struct(&'a StructDecl),
     Enum(&'a EnumDecl),
     Function(&'a Function),
+    Promise(&'a PromiseDecl),
+    Fulfill(&'a FulfillDecl),
     Stmt(StmtId),
     Tail(ExprId),
 }
@@ -139,7 +149,7 @@ impl Printer<'_> {
         }
         self.push("task ");
         self.push(&function.name);
-        self.type_params(&function.type_params);
+        self.type_params(&function.type_params, &function.bounds);
         self.params(&function.params);
         self.result_type(function.ret.as_ref());
         self.push(".");
@@ -155,7 +165,7 @@ impl Printer<'_> {
         }
         self.push("form ");
         self.push(&decl.name);
-        self.type_params(&decl.type_params);
+        self.type_params(&decl.type_params, &[]);
         self.push(".");
         self.indent += 1;
         for field in &decl.fields {
@@ -200,9 +210,9 @@ impl Printer<'_> {
         if decl.shared {
             self.push("shared ");
         }
-        self.push("choice ");
+        self.push(if decl.is_error { "error " } else { "choice " });
         self.push(&decl.name);
-        self.type_params(&decl.type_params);
+        self.type_params(&decl.type_params, &[]);
         self.push(".");
         self.indent += 1;
         for variant in &decl.variants {
@@ -230,7 +240,7 @@ impl Printer<'_> {
         }
     }
 
-    fn type_params(&mut self, params: &[String]) {
+    fn type_params(&mut self, params: &[String], bounds: &[Vec<String>]) {
         if params.is_empty() {
             return;
         }
@@ -240,8 +250,92 @@ impl Printer<'_> {
                 self.push(", ");
             }
             self.push(param);
+            if let Some(promised) = bounds.get(index).filter(|promised| !promised.is_empty()) {
+                self.push(": ");
+                for (bound_at, promise) in promised.iter().enumerate() {
+                    if bound_at > 0 {
+                        self.push(" + ");
+                    }
+                    self.push(promise);
+                }
+            }
         }
         self.push(">");
+    }
+
+    fn promise(&mut self, decl: &PromiseDecl) {
+        if decl.shared {
+            self.push("shared ");
+        }
+        self.push("promise ");
+        self.push(&decl.name);
+        self.type_params(&decl.type_params, &[]);
+        self.push(".");
+        self.indent += 1;
+        for method in &decl.methods {
+            self.newline();
+            self.push("task ");
+            self.push(&method.name);
+            self.push(" (self");
+            for param in &method.params {
+                self.push(", ");
+                self.push(&param.name);
+                if let Some(ty) = &param.ty {
+                    self.push(": ");
+                    self.ty(ty);
+                }
+            }
+            self.push(")");
+            self.result_type(method.ret.as_ref());
+            self.push(".");
+        }
+        self.indent -= 1;
+        self.newline();
+        self.push(".");
+        self.push(&decl.name);
+    }
+
+    fn fulfill(&mut self, decl: &FulfillDecl) {
+        self.push("fulfill ");
+        self.push(&decl.promise);
+        if !decl.type_args.is_empty() {
+            self.push(" of ");
+            for (index, ty) in decl.type_args.iter().enumerate() {
+                if index > 0 {
+                    self.push(", ");
+                }
+                self.ty(ty);
+            }
+        }
+        self.push(" for ");
+        self.push(&decl.type_name);
+        self.push(".");
+        self.indent += 1;
+        for method in &decl.methods {
+            self.newline();
+            self.push("task ");
+            self.push(&method.name);
+            self.push(" (self");
+            for param in &method.params {
+                self.push(", ");
+                self.push(&param.name);
+                if let Some(ty) = &param.ty {
+                    self.push(": ");
+                    self.ty(ty);
+                }
+            }
+            self.push(")");
+            self.result_type(method.ret.as_ref());
+            self.push(".");
+            self.write_body(method.body);
+            self.newline();
+            self.push(".");
+            self.push(&method.name);
+        }
+        self.indent -= 1;
+        self.newline();
+        self.push(".");
+        self.push(&decl.promise);
     }
 
     fn params(&mut self, params: &[Param]) {
@@ -289,6 +383,12 @@ impl Printer<'_> {
                     self.ty(key);
                     self.push(" to ");
                     self.ty(value);
+                }
+                ("Pair", [left, right]) => {
+                    self.push("pair of ");
+                    self.ty(left);
+                    self.push(", ");
+                    self.ty(right);
                 }
                 _ => {
                     self.push(name);
@@ -407,6 +507,13 @@ impl Printer<'_> {
             }
             StmtKind::Break => self.push("leave."),
             StmtKind::Continue => self.push("skip."),
+            StmtKind::Fail { value } => {
+                self.push("fail ");
+                self.expr(*value, 0);
+                if !self.is_clause(*value) {
+                    self.push(".");
+                }
+            }
             StmtKind::Return { value } => {
                 self.push("yield ");
                 self.expr(*value, 0);
@@ -623,18 +730,29 @@ impl Printer<'_> {
                 self.expr(inner, 15);
                 self.push(" or back");
             }
+            ExprKind::Pair(left, right) => {
+                let left = *left;
+                let right = *right;
+                self.push("pair[");
+                self.expr(left, 0);
+                self.push(", ");
+                self.expr(right, 0);
+                self.push("]");
+            }
             ExprKind::Closure {
                 type_params,
+                bounds,
                 params,
                 ret,
                 body,
             } => {
                 let type_params = type_params.clone();
+                let bounds = bounds.clone();
                 let params = params.clone();
                 let ret = ret.clone();
                 let body = *body;
                 self.push("task");
-                self.type_params(&type_params);
+                self.type_params(&type_params, &bounds);
                 if type_params.is_empty() {
                     self.push(" ");
                 }

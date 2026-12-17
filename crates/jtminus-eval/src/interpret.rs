@@ -5,14 +5,14 @@
 //! `if` expressions. A function that sees either one reports a runtime error.
 
 use jtminus_resolve::{
-    Adt, Builtin, Callee, EnumDef, ExprId, ExprKind, Hir, InterpPart, LValue, MatchArm, Pattern,
-    Place, ResolvedChunk, ResolvedFunction, StmtId, StmtKind, StructDef,
+    Adt, Builtin, Callee, EnumDef, ExprId, ExprKind, FulfillDef, Hir, InterpPart, LValue, MatchArm,
+    Pattern, Place, ResolvedChunk, ResolvedFunction, StmtId, StmtKind, StructDef,
 };
 use jtminus_syntax::{BinaryOp, Span, UnaryOp};
 
 use std::path::{Path, PathBuf};
 
-use crate::{ExecEnv, RuntimeError, RuntimeErrorKind, Value};
+use crate::{cursor_step, witness, ExecEnv, RuntimeError, RuntimeErrorKind, Value};
 
 /// The walker recurses on the native stack, so this stays small enough to
 /// report a structured error before the thread stack itself overflows.
@@ -49,6 +49,7 @@ impl Backend for TreeWalk {
             closures: &mut session.closures,
             structs: &chunk.structs,
             enums: &chunk.enums,
+            fulfills: &chunk.fulfills,
             top: &chunk.top,
             globals: &mut session.globals,
             output: &mut session.output,
@@ -79,11 +80,13 @@ impl TreeWalk {
             symbols: Vec::new(),
         };
         let span = env.functions[index].span;
+        let fulfills: &[FulfillDef] = &[];
         let mut vm = Vm {
             functions: &env.functions,
             closures: &mut env.closures,
             structs,
             enums,
+            fulfills,
             top: &top,
             globals: &mut env.globals,
             output: &mut env.output,
@@ -130,6 +133,7 @@ struct Vm<'a> {
     closures: &'a mut Vec<crate::ClosureData>,
     structs: &'a [StructDef],
     enums: &'a [EnumDef],
+    fulfills: &'a [FulfillDef],
     top: &'a Hir,
     globals: &'a mut Vec<Value>,
     output: &'a mut Output,
@@ -190,6 +194,14 @@ impl Vm<'_> {
                 let value = self.eval(which, value)?;
                 return Err(Early::Return(value));
             }
+            StmtKind::Fail { value } => {
+                let value = self.eval(which, value)?;
+                return Err(Early::Return(Value::Enum {
+                    name: "Result".to_string(),
+                    variant: "Err".to_string(),
+                    fields: vec![value],
+                }));
+            }
             StmtKind::Expr(expr) => {
                 self.eval(which, expr)?;
             }
@@ -249,6 +261,30 @@ impl Vm<'_> {
                     self.set_place(place, key);
                     if self.loop_body(which, body)? {
                         break;
+                    }
+                }
+            }
+            value @ Value::Struct { .. } => {
+                let name = match &value {
+                    Value::Struct { name, .. } => name.clone(),
+                    _ => unreachable!(),
+                };
+                let Some(func) = witness(self.fulfills, &name, "next") else {
+                    return Err(type_error(span, format!("cannot iterate over {name}")).into());
+                };
+                let mut cursor = value;
+                loop {
+                    let step = self.call(func as usize, vec![cursor], span)?;
+                    match cursor_step(step) {
+                        Ok(Some((item, next))) => {
+                            self.set_place(place, item);
+                            if self.loop_body(which, body)? {
+                                break;
+                            }
+                            cursor = next;
+                        }
+                        Ok(None) => break,
+                        Err(detail) => return Err(type_error(span, detail).into()),
                     }
                 }
             }
@@ -363,6 +399,34 @@ impl Vm<'_> {
                 }
                 Ok(Value::Map(merge_pairs(built)))
             }
+            ExprKind::Pair(left, right) => {
+                let left = self.eval(which, left)?;
+                let right = self.eval(which, right)?;
+                Ok(Value::Pair(Box::new(left), Box::new(right)))
+            }
+            ExprKind::PairField { target, second } => {
+                let value = self.eval(which, target)?;
+                match value {
+                    Value::Pair(left, right) => Ok(if second { *right } else { *left }),
+                    other => Err(type_error(
+                        span,
+                        format!("cannot read a field of {}", other.type_name()),
+                    )
+                    .into()),
+                }
+            }
+            ExprKind::PromiseCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let receiver = self.eval(which, receiver)?;
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(which, arg)?);
+                }
+                self.promise_call(receiver, &method, values, span)
+            }
             ExprKind::Closure {
                 body,
                 captures,
@@ -449,6 +513,31 @@ impl Vm<'_> {
                 }
             }
         }
+    }
+
+    fn promise_call(
+        &mut self,
+        receiver: Value,
+        method: &str,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let name = match &receiver {
+            Value::Struct { name, .. } => name.clone(),
+            other => {
+                return Err(type_error(
+                    span,
+                    format!("cannot call `{method}` on {}", other.type_name()),
+                )
+                .into());
+            }
+        };
+        let Some(func) = witness(self.fulfills, &name, method) else {
+            return Err(type_error(span, format!("unknown method `{method}` on {name}")).into());
+        };
+        let mut all = vec![receiver];
+        all.extend(args);
+        self.call(func as usize, all, span)
     }
 
     fn call(&mut self, index: usize, args: Vec<Value>, span: Span) -> Result<Value, Early> {

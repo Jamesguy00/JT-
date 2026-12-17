@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use jtminus_resolve::{
-    Adt, Builtin, Callee, EnumDef, ExprId, ExprKind, Hir, InterpPart, LValue, Pattern, Place,
-    ResolvedChunk, ResolvedFunction, StmtId, StmtKind, StructDef,
+    Adt, Builtin, Callee, EnumDef, ExprId, ExprKind, FulfillDef, Hir, InterpPart, LValue, Pattern,
+    Place, ResolvedChunk, ResolvedFunction, StmtId, StmtKind, StructDef,
 };
 use jtminus_syntax::{BinaryOp, Span, UnaryOp};
 
 use crate::interpret::{Backend, Output};
-use crate::{ClosureData, RuntimeError, RuntimeErrorKind, Value};
+use crate::{cursor_step, witness, ClosureData, RuntimeError, RuntimeErrorKind, Value};
 
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -35,6 +35,7 @@ impl Backend for Bytecode {
             &mut session.closures,
             &chunk.structs,
             &chunk.enums,
+            &chunk.fulfills,
             &chunk.top,
             &mut session.globals,
             &mut session.output,
@@ -57,11 +58,13 @@ impl Bytecode {
             symbols: Vec::new(),
         };
         let span = env.functions[index].span;
+        let fulfills: &[FulfillDef] = &[];
         let mut machine = Machine::new(
             &env.functions,
             &mut env.closures,
             structs,
             enums,
+            fulfills,
             &top,
             &mut env.globals,
             &mut env.output,
@@ -181,6 +184,18 @@ enum Op {
     MakeMap {
         count: u32,
     },
+    MakePair,
+    PairField {
+        second: bool,
+        span: Span,
+    },
+    PromiseCall {
+        method: String,
+        argc: u32,
+        span: Span,
+    },
+    /// Build `stuck of` the top value and return it from the current task.
+    FailValue,
     Return,
     PushSubject,
     PopSubject,
@@ -355,6 +370,10 @@ impl<'a> Compiler<'a> {
             StmtKind::Return { value } => {
                 self.expr(value);
                 self.emit(Op::Return);
+            }
+            StmtKind::Fail { value } => {
+                self.expr(value);
+                self.emit(Op::FailValue);
             }
             StmtKind::Expr(expr) => {
                 self.expr(expr);
@@ -606,6 +625,30 @@ impl<'a> Compiler<'a> {
                 }
                 self.emit(Op::MakeMap { count });
             }
+            ExprKind::Pair(left, right) => {
+                self.expr(left);
+                self.expr(right);
+                self.emit(Op::MakePair);
+            }
+            ExprKind::PairField { target, second } => {
+                self.expr(target);
+                self.emit(Op::PairField { second, span });
+            }
+            ExprKind::PromiseCall {
+                receiver,
+                method,
+                args,
+            } => {
+                self.expr(receiver);
+                for arg in &args {
+                    self.expr(*arg);
+                }
+                self.emit(Op::PromiseCall {
+                    method,
+                    argc: args.len() as u32,
+                    span,
+                });
+            }
             ExprKind::Closure {
                 body,
                 captures,
@@ -686,6 +729,7 @@ enum Iter {
     Chars { chars: Vec<char>, at: usize },
     Range { cursor: i64, end: i64, done: bool },
     Keys { keys: Vec<Value>, at: usize },
+    Cursor { value: Value, func: u32, span: Span },
 }
 
 struct Machine<'a> {
@@ -693,6 +737,7 @@ struct Machine<'a> {
     closures: &'a mut Vec<ClosureData>,
     structs: &'a [StructDef],
     enums: &'a [EnumDef],
+    fulfills: &'a [FulfillDef],
     top: &'a Hir,
     globals: &'a mut Vec<Value>,
     output: &'a mut Output,
@@ -705,6 +750,8 @@ struct Machine<'a> {
     method_cache: HashMap<(usize, usize), Rc<Code>>,
     closure_cache: HashMap<usize, Rc<Code>>,
     calls: Vec<Active>,
+    /// `drive` returns when a frame unwinds to this depth. Zero is the outermost run.
+    nest: usize,
 }
 
 struct Active {
@@ -724,6 +771,7 @@ impl<'a> Machine<'a> {
         closures: &'a mut Vec<ClosureData>,
         structs: &'a [StructDef],
         enums: &'a [EnumDef],
+        fulfills: &'a [FulfillDef],
         top: &'a Hir,
         globals: &'a mut Vec<Value>,
         output: &'a mut Output,
@@ -734,6 +782,7 @@ impl<'a> Machine<'a> {
             closures,
             structs,
             enums,
+            fulfills,
             top,
             globals,
             output,
@@ -746,6 +795,7 @@ impl<'a> Machine<'a> {
             method_cache: HashMap::new(),
             closure_cache: HashMap::new(),
             calls: Vec::new(),
+            nest: 0,
         }
     }
 
@@ -785,7 +835,7 @@ impl<'a> Machine<'a> {
             };
             let Some((ip, op)) = next else {
                 let value = self.leave();
-                if self.calls.is_empty() {
+                if self.calls.len() <= self.nest {
                     return Ok(value);
                 }
                 self.push(value);
@@ -1009,9 +1059,65 @@ impl<'a> Machine<'a> {
                 }
                 Op::Return => {
                     let value = self.pop();
-                    if let Some(value) = self.unwind_to_caller(value)? {
+                    self.unwind();
+                    if self.calls.len() <= self.nest {
                         return Ok(value);
                     }
+                    self.push(value);
+                }
+                Op::FailValue => {
+                    let value = self.pop();
+                    let err = Value::Enum {
+                        name: "Result".to_string(),
+                        variant: "Err".to_string(),
+                        fields: vec![value],
+                    };
+                    self.unwind();
+                    if self.calls.len() <= self.nest {
+                        return Ok(err);
+                    }
+                    self.push(err);
+                }
+                Op::MakePair => {
+                    let right = self.pop();
+                    let left = self.pop();
+                    self.push(Value::Pair(Box::new(left), Box::new(right)));
+                }
+                Op::PairField { second, span } => {
+                    let value = self.pop();
+                    match value {
+                        Value::Pair(left, right) => {
+                            self.push(if second { *right } else { *left });
+                        }
+                        other => {
+                            return Err(type_error(
+                                span,
+                                format!("cannot read a field of {}", other.type_name()),
+                            ));
+                        }
+                    }
+                }
+                Op::PromiseCall { method, argc, span } => {
+                    let args = self.pop_args(argc);
+                    let receiver = self.pop();
+                    let name = match &receiver {
+                        Value::Struct { name, .. } => name.clone(),
+                        other => {
+                            return Err(type_error(
+                                span,
+                                format!("cannot call `{method}` on {}", other.type_name()),
+                            ));
+                        }
+                    };
+                    let Some(func) = witness(self.fulfills, &name, &method) else {
+                        return Err(type_error(
+                            span,
+                            format!("unknown method `{method}` on {name}"),
+                        ));
+                    };
+                    let mut all = vec![receiver];
+                    all.extend(args);
+                    self.push_func(func as usize, all, span)?;
                 }
                 Op::PushSubject => {
                     let value = self.pop();
@@ -1034,10 +1140,10 @@ impl<'a> Machine<'a> {
                 Op::Fail(error) => return Err(error),
                 Op::ForOpen { span } => {
                     let value = self.pop();
-                    self.iters.push(open_iter(value, span)?);
+                    self.iters.push(self.open_iter(value, span)?);
                 }
                 Op::ForNext { place, to } => {
-                    if !self.iter_next(place) {
+                    if !self.iter_next(place)? {
                         self.jump(to);
                     }
                 }
@@ -1274,7 +1380,39 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn iter_next(&mut self, place: Place) -> bool {
+    fn call_nested(
+        &mut self,
+        index: usize,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let saved = self.nest;
+        self.nest = self.calls.len();
+        self.push_func(index, args, span)?;
+        let value = self.drive()?;
+        self.nest = saved;
+        Ok(value)
+    }
+
+    fn iter_next(&mut self, place: Place) -> Result<bool, RuntimeError> {
+        let cursor = match self.iters.last() {
+            Some(Iter::Cursor { value, func, span }) => Some((value.clone(), *func, *span)),
+            _ => None,
+        };
+        if let Some((value, func, span)) = cursor {
+            let step = self.call_nested(func as usize, vec![value], span)?;
+            return match cursor_step(step) {
+                Ok(Some((item, next))) => {
+                    if let Some(Iter::Cursor { value, .. }) = self.iters.last_mut() {
+                        *value = next;
+                    }
+                    self.set_place(place, item);
+                    Ok(true)
+                }
+                Ok(None) => Ok(false),
+                Err(detail) => Err(type_error(span, detail)),
+            };
+        }
         let yielded = {
             let iter = self.iters.last_mut().expect("iterator");
             match iter {
@@ -1317,13 +1455,14 @@ impl<'a> Machine<'a> {
                         Some(value)
                     }
                 }
+                Iter::Cursor { .. } => None,
             }
         };
         if let Some(value) = yielded {
             self.set_place(place, value);
-            true
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
@@ -1575,7 +1714,18 @@ fn try_value(value: Value, span: Span) -> Result<TryOut, RuntimeError> {
     }
 }
 
-fn open_iter(value: Value, span: Span) -> Result<Iter, RuntimeError> {
+impl<'a> Machine<'a> {
+    fn open_iter(&self, value: Value, span: Span) -> Result<Iter, RuntimeError> {
+        if let Value::Struct { ref name, .. } = value {
+            if let Some(func) = witness(self.fulfills, name, "next") {
+                return Ok(Iter::Cursor { value, func, span });
+            }
+        }
+        open_plain(value, span)
+    }
+}
+
+fn open_plain(value: Value, span: Span) -> Result<Iter, RuntimeError> {
     match value {
         Value::Array(items) => Ok(Iter::Array { items, at: 0 }),
         Value::Str(text) => Ok(Iter::Chars {

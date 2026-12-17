@@ -48,6 +48,7 @@ pub fn typecheck(chunk: &ResolvedChunk) -> Result<(), Vec<Diagnostic>> {
         cx.check_function(index, sig);
     }
     cx.check_methods();
+    cx.check_fulfills();
     cx.check_top();
     cx.finish();
     if cx.diagnostics.is_empty() {
@@ -83,6 +84,7 @@ enum Node {
     #[allow(dead_code)]
     Result(u32, u32),
     Map(u32, u32),
+    Pair(u32, u32),
     /// A generic function. `generics` are rigid nodes substituted at each call.
     Scheme {
         generics: Vec<u32>,
@@ -107,6 +109,8 @@ struct Sig {
     ret: u32,
     /// Rigid type-parameter nodes, in declaration order.
     generics: Vec<u32>,
+    /// Promise names required of each generic, parallel to `generics`.
+    bounds: Vec<Vec<String>>,
 }
 
 enum Which {
@@ -134,6 +138,10 @@ struct Cx<'a> {
     rigid_names: HashMap<u32, String>,
     /// Struct index → rigid nodes for its type parameters.
     struct_rigids: HashMap<u32, Vec<u32>>,
+    /// Type variable or rigid → promise names it must fulfill.
+    var_bounds: HashMap<u32, Vec<String>>,
+    /// Type variable or rigid that fulfills `Next` → its element type.
+    next_item: HashMap<u32, u32>,
     ret: Option<u32>,
     int: u32,
     float: u32,
@@ -160,6 +168,8 @@ impl<'a> Cx<'a> {
             type_subst: HashMap::new(),
             rigid_names: HashMap::new(),
             struct_rigids: HashMap::new(),
+            var_bounds: HashMap::new(),
+            next_item: HashMap::new(),
             ret: None,
             int: 0,
             float: 0,
@@ -231,6 +241,10 @@ impl<'a> Cx<'a> {
         self.primitive(Node::Map(key, value))
     }
 
+    fn pair_ty(&mut self, left: u32, right: u32) -> u32 {
+        self.primitive(Node::Pair(left, right))
+    }
+
     fn rigid(&mut self, index: u32, name: &str) -> u32 {
         let id = self.primitive(Node::Rigid(index));
         self.rigid_names.insert(id, name.to_string());
@@ -291,15 +305,16 @@ impl<'a> Cx<'a> {
         match (na, nb) {
             (Node::Error, _) | (_, Node::Error) => true,
             (Node::Unbound, Node::Unbound) => {
+                self.merge_bounds(a, b);
                 self.link(a, b);
                 true
             }
             (Node::Unbound, _) => {
-                self.link(a, b);
+                self.finish_unbound(a, b, span);
                 true
             }
             (_, Node::Unbound) => {
-                self.link(b, a);
+                self.finish_unbound(b, a, span);
                 true
             }
             (Node::Num, Node::Num) => {
@@ -410,6 +425,17 @@ impl<'a> Cx<'a> {
                 }
                 ok
             }
+            (Node::Pair(l1, r1), Node::Pair(l2, r2)) => {
+                let ok = self.unify(l1, l2, span) && self.unify(r1, r2, span);
+                if ok {
+                    let a = self.find(a);
+                    let b = self.find(b);
+                    if a != b {
+                        self.link(a, b);
+                    }
+                }
+                ok
+            }
             (Node::Map(k1, v1), Node::Map(k2, v2)) => {
                 let ok = self.unify(k1, k2, span) && self.unify(v1, v2, span);
                 if ok {
@@ -476,6 +502,7 @@ impl<'a> Cx<'a> {
                     params,
                     ret,
                     generics,
+                    bounds: Vec::new(),
                 };
                 let (params, ret) = self.instantiate(&sig);
                 if params.len() != expected_params.len() {
@@ -590,6 +617,11 @@ impl<'a> Cx<'a> {
                 self.render_depth(key, depth - 1),
                 self.render_depth(value, depth - 1)
             ),
+            Node::Pair(left, right) => format!(
+                "pair of {}, {}",
+                self.render_depth(left, depth - 1),
+                self.render_depth(right, depth - 1)
+            ),
         }
     }
 
@@ -663,6 +695,11 @@ impl<'a> Cx<'a> {
             for (index, name) in func.type_params.iter().enumerate() {
                 let rigid = self.rigid(index as u32, name);
                 self.type_subst.insert(name.clone(), rigid);
+                if let Some(bounds) = func.bounds.get(index) {
+                    if !bounds.is_empty() {
+                        self.var_bounds.insert(rigid, bounds.clone());
+                    }
+                }
                 generics.push(rigid);
             }
             let params =
@@ -684,6 +721,7 @@ impl<'a> Cx<'a> {
                 params,
                 ret,
                 generics,
+                bounds: func.bounds.clone(),
             };
             if bound_at < bound.len() && bound[bound_at].0 == func.name {
                 self.sigs.insert(bound[bound_at].1, sig.clone());
@@ -697,6 +735,7 @@ impl<'a> Cx<'a> {
             }
             let sig = self.signature(
                 &func.type_params,
+                &func.bounds,
                 &func.param_tys,
                 func.ret_ty.as_ref(),
                 func.span,
@@ -710,6 +749,7 @@ impl<'a> Cx<'a> {
     fn signature(
         &mut self,
         type_params: &[String],
+        bounds: &[Vec<String>],
         param_tys: &[Option<TypeExpr>],
         ret_ty: Option<&TypeExpr>,
         span: Span,
@@ -720,6 +760,11 @@ impl<'a> Cx<'a> {
         for (index, name) in type_params.iter().enumerate() {
             let rigid = self.rigid(index as u32, name);
             self.type_subst.insert(name.clone(), rigid);
+            if let Some(bound) = bounds.get(index) {
+                if !bound.is_empty() {
+                    self.var_bounds.insert(rigid, bound.clone());
+                }
+            }
             generics.push(rigid);
         }
         let params = param_tys
@@ -739,6 +784,7 @@ impl<'a> Cx<'a> {
             params,
             ret,
             generics,
+            bounds: bounds.to_vec(),
         }
     }
 
@@ -802,6 +848,15 @@ impl<'a> Cx<'a> {
                     let ok = self.lower_type(ok, span);
                     let err = self.lower_type(err, span);
                     self.result_ty(ok, err)
+                }
+                ("Pair", [left, right]) => {
+                    let left = self.lower_type(left, span);
+                    let right = self.lower_type(right, span);
+                    self.pair_ty(left, right)
+                }
+                ("Pair", _) => {
+                    self.error(span, "`pair` expects 2 type arguments");
+                    self.error
                 }
                 ("Map", [key, value]) => {
                     let key = self.lower_type(key, span);
@@ -984,7 +1039,10 @@ impl<'a> Cx<'a> {
         let Some(last) = stmts.last() else {
             return false;
         };
-        matches!(self.hir_stmt(*last).0, StmtKind::Return { .. })
+        matches!(
+            self.hir_stmt(*last).0,
+            StmtKind::Return { .. } | StmtKind::Fail { .. }
+        )
     }
 
     fn hir_stmt(&self, id: StmtId) -> (StmtKind, Span) {
@@ -1028,6 +1086,7 @@ impl<'a> Cx<'a> {
                     self.eval_expr(value, None);
                 }
             }
+            StmtKind::Fail { value } => self.check_fail(value, span),
             StmtKind::Expr(expr) => {
                 self.eval_expr(expr, None);
             }
@@ -1135,6 +1194,13 @@ impl<'a> Cx<'a> {
                 method,
             } => self.method_value_ty(receiver, struct_index, method, span),
             ExprKind::MapLit(pairs) => self.map_lit(&pairs, span, expected),
+            ExprKind::Pair(left, right) => self.pair_expr(left, right, span, expected),
+            ExprKind::PairField { target, second } => self.pair_field(target, second, span),
+            ExprKind::PromiseCall {
+                receiver,
+                method,
+                args,
+            } => self.promise_call(receiver, &method, &args, span, expected),
             ExprKind::Closure {
                 type_params,
                 params,
@@ -1707,7 +1773,28 @@ impl<'a> Cx<'a> {
             Node::Str => self.str_ty,
             Node::Range => self.int,
             Node::Map(key, _) => key,
+            Node::Struct(index) | Node::StructApp { index, .. } => {
+                self.next_element(index, span).unwrap_or_else(|| {
+                    let name = self.render(iter);
+                    self.error(span, format!("type error: cannot iterate {name}"));
+                    self.error
+                })
+            }
+            Node::Rigid(_) => self.next_bound_item(iter, span),
             Node::Unbound => {
+                let id = self.find(iter);
+                if self
+                    .var_bounds
+                    .get(&id)
+                    .is_some_and(|bounds| bounds.iter().any(|bound| bound == "Next"))
+                {
+                    if let Some(item) = self.next_item.get(&id).copied() {
+                        return item;
+                    }
+                    let item = self.fresh();
+                    self.next_item.insert(id, item);
+                    return item;
+                }
                 let elem = self.fresh();
                 let arr = self.array_ty(elem);
                 self.unify(iter, arr, span);
@@ -1718,6 +1805,433 @@ impl<'a> Cx<'a> {
                 let name = self.render(iter);
                 self.error(span, format!("type error: cannot iterate {name}"));
                 self.error
+            }
+        }
+    }
+
+    fn next_bound_item(&mut self, iter: u32, span: Span) -> u32 {
+        let id = self.find(iter);
+        let has = self
+            .var_bounds
+            .get(&id)
+            .is_some_and(|bounds| bounds.iter().any(|bound| bound == "Next"));
+        if !has {
+            let name = self.render(iter);
+            self.error(span, format!("type error: cannot iterate {name}"));
+            return self.error;
+        }
+        if let Some(item) = self.next_item.get(&id).copied() {
+            return item;
+        }
+        let item = self.fresh();
+        self.next_item.insert(id, item);
+        item
+    }
+
+    fn next_element(&mut self, index: u32, span: Span) -> Option<u32> {
+        let name = self.chunk.structs.get(index as usize)?.name.clone();
+        let arg = self
+            .chunk
+            .fulfills
+            .iter()
+            .find(|fulfill| fulfill.type_name == name && fulfill.promise == "Next")
+            .and_then(|fulfill| fulfill.type_args.first())
+            .cloned()?;
+        Some(self.lower_type(&arg, span))
+    }
+
+    fn check_fail(&mut self, value: ExprId, span: Span) {
+        let Some(ret) = self.ret else {
+            self.error(span, "fail outside of a task");
+            self.eval_expr(value, None);
+            return;
+        };
+        match self.node(ret) {
+            Node::Result(_, err) => {
+                self.eval_expr(value, Some(err));
+            }
+            Node::Unbound => {
+                let ok = self.fresh();
+                let err = self.fresh();
+                let result = self.result_ty(ok, err);
+                self.unify(ret, result, span);
+                self.eval_expr(value, Some(err));
+            }
+            _ => {
+                let found = self.render(ret);
+                self.error(
+                    span,
+                    format!("type error: fail needs an outcome, found {found}"),
+                );
+                self.eval_expr(value, None);
+            }
+        }
+    }
+
+    fn pair_expr(&mut self, left: ExprId, right: ExprId, span: Span, expected: Option<u32>) -> u32 {
+        let found = expected.map(|ty| self.find(ty));
+        let (want_left, want_right) = match found.map(|ty| self.node(ty)) {
+            Some(Node::Pair(left, right)) => (Some(left), Some(right)),
+            _ => (None, None),
+        };
+        let left = self.eval_expr(left, want_left);
+        let right = self.eval_expr(right, want_right);
+        let pair = self.pair_ty(left, right);
+        if let Some(expected) = expected {
+            self.unify(expected, pair, span);
+        }
+        self.find(pair)
+    }
+
+    fn pair_field(&mut self, target: ExprId, second: bool, span: Span) -> u32 {
+        let pair = self.eval_expr(target, None);
+        match self.node(pair) {
+            Node::Pair(left, right) => {
+                if second {
+                    right
+                } else {
+                    left
+                }
+            }
+            Node::Unbound => {
+                let left = self.fresh();
+                let right = self.fresh();
+                let built = self.pair_ty(left, right);
+                self.unify(pair, built, span);
+                if second {
+                    right
+                } else {
+                    left
+                }
+            }
+            _ => {
+                let found = self.render(pair);
+                self.error(span, format!("type error: {found} is not a pair"));
+                self.error
+            }
+        }
+    }
+
+    fn promise_call(
+        &mut self,
+        receiver: ExprId,
+        method: &str,
+        args: &[ExprId],
+        span: Span,
+        expected: Option<u32>,
+    ) -> u32 {
+        let recv_ty = self.eval_expr(receiver, None);
+        let Some((params, ret)) = self.promise_signature(recv_ty, method, span) else {
+            for arg in args {
+                self.eval_expr(*arg, None);
+            }
+            return self.error;
+        };
+        if params.len() != args.len() {
+            self.error(
+                span,
+                format!(
+                    "type error: `{method}` expects {} arguments, found {}",
+                    params.len(),
+                    args.len()
+                ),
+            );
+        }
+        for (arg, param) in args.iter().zip(&params) {
+            self.eval_expr(*arg, Some(*param));
+        }
+        if let Some(expected) = expected {
+            self.unify(expected, ret, span);
+        }
+        ret
+    }
+
+    fn promise_signature(
+        &mut self,
+        recv_ty: u32,
+        method: &str,
+        span: Span,
+    ) -> Option<(Vec<u32>, u32)> {
+        let recv_ty = self.find(recv_ty);
+        if let Some(name) = self.struct_name_of(recv_ty) {
+            let fulfill = self
+                .chunk
+                .fulfills
+                .iter()
+                .find(|fulfill| {
+                    fulfill.type_name == name
+                        && fulfill.methods.iter().any(|slot| slot.name == method)
+                })
+                .cloned();
+            if let Some(fulfill) = fulfill {
+                let method_def = fulfill
+                    .methods
+                    .iter()
+                    .find(|slot| slot.name == method)
+                    .cloned()
+                    .expect("method");
+                let mut subst = vec![("Self".to_string(), recv_ty)];
+                if let Some(promise) = self
+                    .chunk
+                    .promises
+                    .iter()
+                    .find(|promise| promise.name == fulfill.promise)
+                    .cloned()
+                {
+                    for (param, arg) in promise.type_params.iter().zip(&fulfill.type_args) {
+                        subst.push((param.clone(), self.lower_type(arg, span)));
+                    }
+                }
+                return Some(self.lower_method(
+                    &method_def.params,
+                    method_def.ret.as_ref(),
+                    &subst,
+                    span,
+                ));
+            }
+            let found = self.render(recv_ty);
+            self.error(
+                span,
+                format!("type error: unknown method `{method}` on {found}"),
+            );
+            return None;
+        }
+        let bounds = self.var_bounds.get(&recv_ty).cloned().unwrap_or_default();
+        for promise_name in bounds {
+            let Some(promise) = self
+                .chunk
+                .promises
+                .iter()
+                .find(|promise| promise.name == promise_name)
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(method_def) = promise
+                .methods
+                .iter()
+                .find(|slot| slot.name == method)
+                .cloned()
+            else {
+                continue;
+            };
+            let mut subst = vec![("Self".to_string(), recv_ty)];
+            for (index, param) in promise.type_params.iter().enumerate() {
+                let fresh = if promise_name == "Next" && index == 0 {
+                    if let Some(item) = self.next_item.get(&recv_ty).copied() {
+                        item
+                    } else {
+                        let item = self.fresh();
+                        self.next_item.insert(recv_ty, item);
+                        item
+                    }
+                } else {
+                    self.fresh()
+                };
+                subst.push((param.clone(), fresh));
+            }
+            return Some(self.lower_method(
+                &method_def.params,
+                method_def.ret.as_ref(),
+                &subst,
+                span,
+            ));
+        }
+        let found = self.render(recv_ty);
+        self.error(
+            span,
+            format!("type error: unknown method `{method}` on {found}"),
+        );
+        None
+    }
+
+    fn lower_method(
+        &mut self,
+        params: &[Option<TypeExpr>],
+        ret: Option<&TypeExpr>,
+        subst: &[(String, u32)],
+        span: Span,
+    ) -> (Vec<u32>, u32) {
+        let params = params
+            .iter()
+            .map(|ty| match ty {
+                Some(ty) => self.lower_with(ty, subst, span),
+                None => self.fresh(),
+            })
+            .collect();
+        let ret = match ret {
+            Some(ty) => self.lower_with(ty, subst, span),
+            None => self.unit,
+        };
+        (params, ret)
+    }
+
+    fn lower_with(&mut self, ty: &TypeExpr, subst: &[(String, u32)], span: Span) -> u32 {
+        let saved = self.type_subst.clone();
+        self.type_subst.clear();
+        for (name, id) in subst {
+            self.type_subst.insert(name.clone(), *id);
+        }
+        let got = self.lower_type(ty, span);
+        self.type_subst = saved;
+        got
+    }
+
+    fn struct_name_of(&mut self, ty: u32) -> Option<String> {
+        let ty = self.find(ty);
+        let index = match self.nodes.get(ty as usize)? {
+            Node::Struct(index) | Node::StructApp { index, .. } => *index,
+            _ => return None,
+        };
+        self.chunk
+            .structs
+            .get(index as usize)
+            .map(|def| def.name.clone())
+    }
+
+    fn fulfills_promise(&mut self, ty: u32, promise: &str) -> bool {
+        let Some(name) = self.struct_name_of(ty) else {
+            return false;
+        };
+        self.chunk
+            .fulfills
+            .iter()
+            .any(|fulfill| fulfill.type_name == name && fulfill.promise == promise)
+    }
+
+    fn merge_bounds(&mut self, from: u32, into: u32) {
+        let extra = self.var_bounds.remove(&from).unwrap_or_default();
+        if !extra.is_empty() {
+            let slot = self.var_bounds.entry(into).or_default();
+            for name in extra {
+                if !slot.contains(&name) {
+                    slot.push(name);
+                }
+            }
+        }
+        if let Some(item) = self.next_item.remove(&from) {
+            if let Some(existing) = self.next_item.get(&into).copied() {
+                self.unify(item, existing, Span::new(0, 0));
+            } else {
+                self.next_item.insert(into, item);
+            }
+        }
+    }
+
+    fn finish_unbound(&mut self, var: u32, concrete: u32, span: Span) {
+        let bounds = self.var_bounds.remove(&var).unwrap_or_default();
+        let item = self.next_item.remove(&var);
+        self.link(var, concrete);
+        self.enforce_bounds(&bounds, concrete, span);
+        if let Some(item) = item {
+            let root = self.find(concrete);
+            if let Some(elem) = self.struct_name_of(root).and_then(|_| {
+                let index = match self.node(root) {
+                    Node::Struct(index) | Node::StructApp { index, .. } => Some(index),
+                    _ => None,
+                }?;
+                self.next_element(index, span)
+            }) {
+                self.unify(item, elem, span);
+            } else if matches!(self.node(root), Node::Unbound | Node::Rigid(_)) {
+                self.next_item.insert(root, item);
+            }
+        }
+    }
+
+    fn enforce_bounds(&mut self, bounds: &[String], ty: u32, span: Span) {
+        if bounds.is_empty() {
+            return;
+        }
+        let ty = self.find(ty);
+        match self.node(ty) {
+            Node::Unbound | Node::Rigid(_) => {
+                let slot = self.var_bounds.entry(ty).or_default();
+                for name in bounds {
+                    if !slot.contains(name) {
+                        slot.push(name.clone());
+                    }
+                }
+            }
+            _ => {
+                for promise in bounds {
+                    if !self.fulfills_promise(ty, promise) {
+                        let found = self.render(ty);
+                        self.error(
+                            span,
+                            format!("type error: {found} does not fulfill {promise}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_fulfills(&mut self) {
+        let fulfills = self.chunk.fulfills.clone();
+        for fulfill in fulfills {
+            let Some(promise) = self
+                .chunk
+                .promises
+                .iter()
+                .find(|promise| promise.name == fulfill.promise)
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(struct_index) = self
+                .chunk
+                .structs
+                .iter()
+                .position(|def| def.name == fulfill.type_name)
+            else {
+                continue;
+            };
+            if !self.chunk.structs[struct_index].type_params.is_empty() {
+                continue;
+            }
+            let recv = self.struct_ty(struct_index as u32);
+            let mut subst = vec![("Self".to_string(), recv)];
+            for (param, arg) in promise.type_params.iter().zip(&fulfill.type_args) {
+                subst.push((param.clone(), self.lower_type(arg, fulfill.span)));
+            }
+            for signature in &promise.methods {
+                let Some(method) = fulfill
+                    .methods
+                    .iter()
+                    .find(|method| method.name == signature.name)
+                else {
+                    self.error(
+                        fulfill.span,
+                        format!(
+                            "type error: {} does not fulfill {}: missing {}",
+                            fulfill.type_name, fulfill.promise, signature.name
+                        ),
+                    );
+                    continue;
+                };
+                if signature.params.len() != method.params.len() {
+                    self.error(
+                        fulfill.span,
+                        format!(
+                            "type error: `{}` on {} does not match {}",
+                            signature.name, fulfill.type_name, fulfill.promise
+                        ),
+                    );
+                    continue;
+                }
+                for (expected, found) in signature.params.iter().zip(&method.params) {
+                    if let (Some(expected), Some(found)) = (expected, found) {
+                        let expected = self.lower_with(expected, &subst, fulfill.span);
+                        let found = self.lower_with(found, &subst, fulfill.span);
+                        self.unify(expected, found, fulfill.span);
+                    }
+                }
+                if let (Some(expected), Some(found)) = (&signature.ret, &method.ret) {
+                    let expected = self.lower_with(expected, &subst, fulfill.span);
+                    let found = self.lower_with(found, &subst, fulfill.span);
+                    self.unify(expected, found, fulfill.span);
+                }
             }
         }
     }
@@ -2066,6 +2580,7 @@ impl<'a> Cx<'a> {
                         params,
                         ret,
                         generics: Vec::new(),
+                        bounds: Vec::new(),
                     },
                     Node::Scheme {
                         generics,
@@ -2075,6 +2590,7 @@ impl<'a> Cx<'a> {
                         params,
                         ret,
                         generics,
+                        bounds: Vec::new(),
                     },
                     _ => {
                         let found = self.render(callee_ty);
@@ -2109,8 +2625,14 @@ impl<'a> Cx<'a> {
             return (sig.params.clone(), sig.ret);
         }
         let mut map = HashMap::new();
-        for rigid in &sig.generics {
-            map.insert(*rigid, self.fresh());
+        for (offset, rigid) in sig.generics.iter().enumerate() {
+            let fresh = self.fresh();
+            if let Some(bounds) = sig.bounds.get(offset) {
+                if !bounds.is_empty() {
+                    self.var_bounds.insert(fresh, bounds.clone());
+                }
+            }
+            map.insert(*rigid, fresh);
         }
         let params = sig
             .params
@@ -2151,6 +2673,11 @@ impl<'a> Cx<'a> {
                 let key = self.subst_ty(key, map);
                 let value = self.subst_ty(value, map);
                 self.map_ty(key, value)
+            }
+            Node::Pair(left, right) => {
+                let left = self.subst_ty(left, map);
+                let right = self.subst_ty(right, map);
+                self.pair_ty(left, right)
             }
             Node::StructApp { index, args } => {
                 let args = args

@@ -14,9 +14,10 @@ mod hir;
 mod types;
 
 pub use hir::{
-    Adt, Builtin, Callee, EnumDef, Expr, ExprId, ExprKind, Extern, ExternFunction, FieldDef, Hir,
-    InterpPart, LValue, MatchArm, MethodDef, NameAt, NameUse, Pattern, Place, Stmt, StmtId,
-    StmtKind, StructDef, Symbol, SymbolKind, VariantDef,
+    Adt, Builtin, Callee, EnumDef, Expr, ExprId, ExprKind, Extern, ExternFunction, FieldDef,
+    FulfillDef, FulfillMethod, Hir, InterpPart, LValue, MatchArm, MethodDef, NameAt, NameUse,
+    Pattern, Place, PromiseDef, PromiseMethod, Stmt, StmtId, StmtKind, StructDef, Symbol,
+    SymbolKind, VariantDef,
 };
 pub use types::{typecheck, StaticChecker, Ty};
 
@@ -30,6 +31,8 @@ pub struct ResolveSeed {
     /// HIR indexes are positions in this list followed by the new ones.
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
+    pub promises: Vec<PromiseDef>,
+    pub fulfills: Vec<FulfillDef>,
 }
 
 fn builtin(which: Builtin, arity: u32) -> Extern {
@@ -75,6 +78,8 @@ pub fn builtin_seed() -> ResolveSeed {
         function_count: 0,
         structs: Vec::new(),
         enums: Vec::new(),
+        promises: Vec::new(),
+        fulfills: Vec::new(),
     }
 }
 
@@ -88,6 +93,8 @@ pub struct ResolvedChunk {
     pub global_count: u32,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
+    pub promises: Vec<PromiseDef>,
+    pub fulfills: Vec<FulfillDef>,
     pub new_bindings: Vec<(String, Extern)>,
     /// Functions and globals introduced by this chunk, in definition order.
     pub symbols: Vec<Symbol>,
@@ -104,6 +111,8 @@ pub struct ResolvedFunction {
     pub name: String,
     pub arity: u32,
     pub type_params: Vec<String>,
+    /// Promise names required of each type parameter, parallel to `type_params`.
+    pub bounds: Vec<Vec<String>>,
     pub param_tys: Vec<Option<jtminus_syntax::TypeExpr>>,
     pub ret_ty: Option<jtminus_syntax::TypeExpr>,
     pub local_count: u32,
@@ -139,8 +148,10 @@ fn resolve_chunk(ast: &Ast, seed: &ResolveSeed) -> (ResolvedChunk, Vec<Diagnosti
     let mut resolver = Resolver::new(ast, seed);
     resolver.declare_functions();
     resolver.prepare_types();
-    let functions = resolver.resolve_functions();
+    resolver.prepare_promises();
+    let mut functions = resolver.resolve_functions();
     resolver.resolve_methods();
+    functions.extend(resolver.resolve_fulfill_functions());
     let (body, tail) = resolver.resolve_top();
     let chunk = ResolvedChunk {
         functions,
@@ -150,6 +161,8 @@ fn resolve_chunk(ast: &Ast, seed: &ResolveSeed) -> (ResolvedChunk, Vec<Diagnosti
         global_count: resolver.global_count,
         structs: std::mem::take(&mut resolver.structs),
         enums: std::mem::take(&mut resolver.enums),
+        promises: std::mem::take(&mut resolver.promises),
+        fulfills: std::mem::take(&mut resolver.fulfills),
         new_bindings: resolver.new_bindings,
         symbols: resolver.chunk_symbols,
         names: resolver.names,
@@ -205,6 +218,8 @@ struct Resolver<'a> {
     new_bindings: Vec<(String, Extern)>,
     structs: Vec<StructDef>,
     enums: Vec<EnumDef>,
+    promises: Vec<PromiseDef>,
+    fulfills: Vec<FulfillDef>,
     /// `(true, slot)` is a local. `(false, slot)` is a global.
     place_form: HashMap<(bool, u32), Form>,
     expr_form: HashMap<u32, Form>,
@@ -252,6 +267,8 @@ impl<'a> Resolver<'a> {
             new_bindings: Vec::new(),
             structs: seed.structs.clone(),
             enums: seed.enums.clone(),
+            promises: seed.promises.clone(),
+            fulfills: seed.fulfills.clone(),
             place_form: HashMap::new(),
             expr_form: HashMap::new(),
             seed_structs: seed.structs.len(),
@@ -333,6 +350,7 @@ impl<'a> Resolver<'a> {
             name: function.name,
             arity: function.params.len() as u32,
             type_params: function.type_params,
+            bounds: function.bounds,
             param_tys: function
                 .params
                 .iter()
@@ -403,6 +421,8 @@ impl<'a> Resolver<'a> {
                 self.visible = saved_visible;
                 if let Some(Form::Array(inner)) = self.expr_form.get(&iter.0).cloned() {
                     self.note_place(place, *inner);
+                } else if let Some(form) = self.next_item_form(iter) {
+                    self.note_place(place, form);
                 }
                 self.loop_depth += 1;
                 let body = self.resolve_expr(body);
@@ -427,6 +447,14 @@ impl<'a> Resolver<'a> {
                     self.error(span, "yield outside of a task");
                 }
                 StmtKind::Return {
+                    value: self.resolve_expr(value),
+                }
+            }
+            jtminus_syntax::StmtKind::Fail { value } => {
+                if !self.in_function {
+                    self.error(span, "fail outside of a task");
+                }
+                StmtKind::Fail {
                     value: self.resolve_expr(value),
                 }
             }
@@ -575,13 +603,19 @@ impl<'a> Resolver<'a> {
                     .collect();
                 ExprKind::MapLit(pairs)
             }
+            jtminus_syntax::ExprKind::Pair(left, right) => {
+                let left = self.resolve_expr(left);
+                let right = self.resolve_expr(right);
+                ExprKind::Pair(left, right)
+            }
             jtminus_syntax::ExprKind::Closure {
                 type_params,
+                bounds,
                 params,
                 ret,
                 body,
             } => {
-                return self.resolve_closure(&type_params, &params, ret, body, span);
+                return self.resolve_closure(&type_params, &bounds, &params, ret, body, span);
             }
         };
         self.push_expr(kind, span)
@@ -858,6 +892,7 @@ impl<'a> Resolver<'a> {
     fn resolve_closure(
         &mut self,
         type_params: &[String],
+        bounds: &[Vec<String>],
         params: &[jtminus_syntax::Param],
         ret: Option<TypeExpr>,
         body: jtminus_syntax::ExprId,
@@ -900,6 +935,7 @@ impl<'a> Resolver<'a> {
                 body,
                 captures,
                 local_count,
+                bounds: bounds.to_vec(),
             },
             span,
         )
@@ -1120,6 +1156,15 @@ impl<'a> Resolver<'a> {
     ) -> ExprId {
         let target = self.resolve_expr(target);
         let Some(Form::Struct(index)) = self.expr_form.get(&target.0).cloned() else {
+            if name == "first" || name == "second" {
+                return self.push_expr(
+                    ExprKind::PairField {
+                        target,
+                        second: name == "second",
+                    },
+                    span,
+                );
+            }
             self.error(name_span, format!("unknown field `{name}`"));
             return self.push_expr(ExprKind::Int(0), span);
         };
@@ -1179,20 +1224,28 @@ impl<'a> Resolver<'a> {
         let receiver = self.resolve_expr(target);
         let args: Vec<_> = args.into_iter().map(|arg| self.resolve_expr(arg)).collect();
         let Some(Form::Struct(index)) = self.expr_form.get(&receiver.0).cloned() else {
-            self.error(name_span, format!("unknown method `{name}`"));
-            return self.push_expr(ExprKind::Int(0), span);
+            return self.push_expr(
+                ExprKind::PromiseCall {
+                    receiver,
+                    method: name.to_string(),
+                    args,
+                },
+                span,
+            );
         };
         if self.field_slot(index, name).is_some() && self.method_named(index, name).is_none() {
             self.error(name_span, format!("cannot call field `{name}`"));
             return self.push_expr(ExprKind::Int(0), span);
         }
         let Some(method) = self.method_named(index, name) else {
-            let struct_name = self.structs[index as usize].name.clone();
-            self.error(
-                name_span,
-                format!("unknown method `{name}` on {struct_name}"),
+            return self.push_expr(
+                ExprKind::PromiseCall {
+                    receiver,
+                    method: name.to_string(),
+                    args,
+                },
+                span,
             );
-            return self.push_expr(ExprKind::Int(0), span);
         };
         let expected = self.method_param_count(index, method);
         if expected != args.len() {
@@ -1566,6 +1619,154 @@ impl<'a> Resolver<'a> {
         id
     }
 
+    fn prepare_promises(&mut self) {
+        let promises = self.ast.promises.clone();
+        for decl in promises {
+            if self.promises.iter().any(|known| known.name == decl.name)
+                || self.scopes[0].contains_key(&decl.name)
+            {
+                self.error(decl.name_span, format!("duplicate binding `{}`", decl.name));
+                continue;
+            }
+            self.promises.push(PromiseDef {
+                name: decl.name,
+                type_params: decl.type_params,
+                methods: decl
+                    .methods
+                    .iter()
+                    .map(|method| PromiseMethod {
+                        name: method.name.clone(),
+                        params: method.params.iter().map(|param| param.ty.clone()).collect(),
+                        ret: method.ret.clone(),
+                    })
+                    .collect(),
+                span: decl.span,
+            });
+        }
+        let fulfills = self.ast.fulfills.clone();
+        for decl in fulfills {
+            self.fulfills.push(FulfillDef {
+                promise: decl.promise,
+                type_args: decl.type_args,
+                type_name: decl.type_name,
+                methods: Vec::new(),
+                span: decl.span,
+            });
+        }
+    }
+
+    /// Compiles each fulfill task into a function. The witness stores that index.
+    fn resolve_fulfill_functions(&mut self) -> Vec<ResolvedFunction> {
+        let decls = self.ast.fulfills.clone();
+        let base = self.fulfills.len() - decls.len();
+        let user_count = self.ast.functions.len() as u32;
+        let mut functions = Vec::new();
+        for (offset, decl) in decls.iter().enumerate() {
+            let Some(struct_index) = self.struct_named(&decl.type_name) else {
+                self.error(decl.type_span, format!("unknown form `{}`", decl.type_name));
+                continue;
+            };
+            let Some(promise) = self
+                .promises
+                .iter()
+                .find(|known| known.name == decl.promise)
+                .cloned()
+            else {
+                self.error(
+                    decl.promise_span,
+                    format!("unknown promise `{}`", decl.promise),
+                );
+                continue;
+            };
+            if promise.type_params.len() != decl.type_args.len() {
+                self.error(
+                    decl.promise_span,
+                    format!(
+                        "`{}` expects {} type arguments, found {}",
+                        decl.promise,
+                        promise.type_params.len(),
+                        decl.type_args.len()
+                    ),
+                );
+            }
+            let mut methods = Vec::new();
+            for method in &decl.methods {
+                if promise
+                    .methods
+                    .iter()
+                    .all(|signature| signature.name != method.name)
+                {
+                    self.error(
+                        method.name_span,
+                        format!("`{}` has no task `{}`", decl.promise, method.name),
+                    );
+                }
+                let def = self.resolve_method(struct_index, method);
+                let func_index = self.function_base + user_count + functions.len() as u32;
+                let form = decl.type_name.clone();
+                let ret = def.ret.as_ref().map(|ty| rename_self(ty, &form));
+                let params = def
+                    .params
+                    .iter()
+                    .map(|ty| ty.as_ref().map(|ty| rename_self(ty, &form)))
+                    .collect::<Vec<_>>();
+                let mut param_tys = vec![Some(TypeExpr::Named(form.clone()))];
+                param_tys.extend(params.iter().cloned());
+                functions.push(ResolvedFunction {
+                    name: format!("{form}::{}", method.name),
+                    arity: if def.has_self {
+                        1 + def.params.len() as u32
+                    } else {
+                        def.params.len() as u32
+                    },
+                    type_params: Vec::new(),
+                    bounds: Vec::new(),
+                    param_tys,
+                    ret_ty: ret.clone(),
+                    local_count: def.local_count,
+                    hir: def.hir,
+                    body: def.body,
+                    span: def.span,
+                });
+                methods.push(FulfillMethod {
+                    name: method.name.clone(),
+                    params,
+                    ret,
+                    func: func_index,
+                });
+            }
+            for signature in &promise.methods {
+                if methods.iter().all(|method| method.name != signature.name) {
+                    self.error(
+                        decl.span,
+                        format!(
+                            "`{}` does not fulfill `{}`: missing `{}`",
+                            decl.type_name, decl.promise, signature.name
+                        ),
+                    );
+                }
+            }
+            if let Some(slot) = self.fulfills.get_mut(base + offset) {
+                slot.methods = methods;
+            }
+        }
+        functions
+    }
+
+    /// Element form of a `Next` cursor, so `each item in count` can read fields.
+    fn next_item_form(&self, iter: ExprId) -> Option<Form> {
+        let Form::Struct(index) = self.expr_form.get(&iter.0)?.clone() else {
+            return None;
+        };
+        let type_name = &self.structs.get(index as usize)?.name;
+        let fulfill = self
+            .fulfills
+            .iter()
+            .find(|fulfill| fulfill.type_name == *type_name && fulfill.promise == "Next")?;
+        let arg = fulfill.type_args.first()?;
+        self.form_of_type(arg)
+    }
+
     fn take_hir(&mut self) -> Hir {
         Hir {
             exprs: std::mem::take(&mut self.exprs),
@@ -1576,6 +1777,26 @@ impl<'a> Resolver<'a> {
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(span, message));
+    }
+}
+
+/// `Self` in a fulfill signature means the form being fulfilled.
+fn rename_self(ty: &TypeExpr, name: &str) -> TypeExpr {
+    match ty {
+        TypeExpr::Named(found) if found == "Self" => TypeExpr::Named(name.to_string()),
+        TypeExpr::Named(_) => ty.clone(),
+        TypeExpr::App { name: app, args } => TypeExpr::App {
+            name: app.clone(),
+            args: args.iter().map(|arg| rename_self(arg, name)).collect(),
+        },
+        TypeExpr::Array(inner) => TypeExpr::Array(Box::new(rename_self(inner, name))),
+        TypeExpr::Fun { params, ret } => TypeExpr::Fun {
+            params: params
+                .iter()
+                .map(|param| rename_self(param, name))
+                .collect(),
+            ret: Box::new(rename_self(ret, name)),
+        },
     }
 }
 

@@ -21,7 +21,7 @@ text    = '"' { text-piece } '"'
 
 A text piece is an escape (`\n`, `\r`, `\t`, `\"`, `\\`), a literal character other than `"`, `\`, or newline, a doubled brace (`{{` or `}}`), or an interpolation `{ expr }`. An unknown escape, a raw newline, or an unclosed quote is an error. An integer that does not fit in `i64` is an error. `1.` is the integer `1` and a sentence period. `1..2` is an integer, `..`, and an integer. `1.5` is a real. `.name` with no space is a closer. A bare `.` is a period. `'s` is a field.
 
-Keywords include `task`, `hold`, `redo`, `yield`, `ask`, `else`, `repeat`, `while`, `each`, `in`, `skip`, `leave`, `form`, `choice`, `pick`, `open`, `shared`, `show`, `slot`, `arm`, `case`, `of`, `with`, `sharing`, `do`, `when`, `yes`, `no`, `or`, `back`, `to`, `whole`, `real`, `flag`, `text`, `none`, `list`, `table`, `maybe`, `outcome`, `got`, `miss`, `done`, and `stuck`. A type word, and `skip` or `leave` when they are not followed by `.`, can also be a name. `note` always starts a comment.
+Keywords include `task`, `hold`, `redo`, `yield`, `ask`, `else`, `repeat`, `while`, `each`, `in`, `skip`, `leave`, `form`, `choice`, `pick`, `open`, `shared`, `show`, `slot`, `arm`, `case`, `of`, `with`, `sharing`, `do`, `when`, `yes`, `no`, `or`, `back`, `to`, `whole`, `real`, `flag`, `text`, `none`, `list`, `table`, `maybe`, `outcome`, `got`, `miss`, `done`, `stuck`, `promise`, `fulfill`, `for`, `error`, `fail`, and `pair`. A type word, `show`, and `skip` or `leave` when they are not followed by `.`, can also be a name. `note` always starts a comment.
 
 ## Types
 
@@ -31,6 +31,7 @@ type = "task" [ "<" ident {"," ident} ">" ] "(" [type {"," type}] ")" type
      | "table" "of" type "to" type
      | "maybe" "of" type
      | "outcome" "of" type "," type
+     | "pair" "of" type "," type
      | "whole" | "real" | "flag" | "text" | "none"
      | name [ "of" type {"," type} ]
      | "(" type ")"
@@ -42,7 +43,7 @@ A range is the type of `start..end`. It is not written as an annotation. `maybe 
 
 There is one integer type and one real type. Integer and real mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a real. A real result that is not finite is a runtime error. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type. They accept `whole`, `real`, `flag`, `text`, `none`, lists, forms, choices, `maybe`, and `outcome`. `&&` and `||` require `flag`. `+` also concatenates two texts. `<`, `<=`, `>`, and `>=` also compare two texts by Unicode scalar value, so `"a" < "b"` and `"app" < "apple"`.
 
-An `ask` with `else` has the type of both branches, which must match. An `ask` without `else` has type `none`, and its body must have type `none`. A `do` block's type is its trailing value, or `none`. `repeat` requires a `flag` condition. `each` accepts a list (the binding is the element), text (the binding is `text`), a range (the binding is `whole`), or a table (the binding is the key, in insertion order).
+An `ask` with `else` has the type of both branches, which must match. An `ask` without `else` has type `none`, and its body must have type `none`. A `do` block's type is its trailing value, or `none`. `repeat` requires a `flag` condition. `each` accepts a list (the binding is the element), text (the binding is `text`), a range (the binding is `whole`), a table (the binding is the key, in insertion order), or a form that fulfills `Next` (the binding is that promise's element). `pair of A, B` is the type of `pair[a, b]`. `pair's first` and `pair's second` read the two values.
 
 Type errors are static. They name the span of the offending expression and are rendered with the source line, carets, and a `help:` line that says one way to fix the problem. A type parameter is printed by its name, such as `T`. A chunk that fails to type-check does not run.
 
@@ -82,7 +83,37 @@ show expr.
 
 An lvalue is a name followed by indexes or `'s` fields. Only list indexes and form fields may be assigned. `skip` and `leave` are valid inside `repeat` or `each`, including nested blocks, and not inside a task declared there. `each` binds its name for the body only. `hold` resolves its initializer before the new name is bound. A second binding of the same name in one block is an error. An inner block may shadow an outer name. `skip.` and `leave.` are those statements only when the next token is a period, so a task may be named `skip`.
 
-`ask expr.` body `else.` body `.ask` is an expression. `else ask` nests another condition. `do.` body `.do` is a block expression.
+`ask expr.` body `else.` body `.ask` is an expression. `else ask` nests another condition. `do.` body `.do` is a block expression. `fail expr.` returns `stuck of expr` from the enclosing task. That task's result must be an `outcome`, and `expr` must match the failure type. The failure type does not have to be an `error`.
+
+## Promises, pairs, and errors
+
+```
+promise Show.
+  task show (self) text.
+.Show
+
+fulfill Show for Point.
+  task show (self) text.
+    "point".
+  .show
+.Show
+
+promise Next <T>.
+  task next (self) maybe of pair of T, Self.
+.Next
+
+error Problem.
+  arm Missing of text.
+.Problem
+```
+
+A promise lists task signatures. Each one starts with `self` and has no body. `fulfill Name for Form.` supplies those tasks for one form. `fulfill Next of whole for Count.` passes the promise's type arguments. The closer is the promise name. A missing task, an unknown promise, or an unknown form is an error. A call `value's show()` uses the fulfill for the value's form. Inside `task present <T: Show>`, the same call is checked against the promise, and a call with a form that does not fulfill `Show` is `does not fulfill Show`.
+
+`Next` is the iterator promise. `each` on a form that fulfills it calls `next`. `got of pair[item, next]` binds `item` and continues from `next`. `miss` stops. Copying means the task returns the next cursor instead of updating the caller's value.
+
+`pair[left, right]` builds `pair of A, B`. `'s first` and `'s second` read it.
+
+`error Name.` is a choice written for the failure side of an outcome. `fail Problem's Missing of "gone".` is `yield stuck of` that value.
 
 ## Forms, choices, and pick
 
@@ -129,14 +160,14 @@ form Name <T>.
 choice Name <T>.
 ```
 
-`T` and `U` are type parameters. A call or a literal infers them, and an annotation such as `Box of whole` states them. A generic name used without arguments is an error. Inside the generic item, a type parameter does not unify with a concrete type on its own. A constraint such as `T: Show` is not in the language yet.
+`T` and `U` are type parameters. A call or a literal infers them, and an annotation such as `Box of whole` states them. A generic name used without arguments is an error. Inside the generic item, a type parameter does not unify with a concrete type on its own. `task present <T: Show> (value: T)` requires `T` to fulfill `Show`. Several promises use `+`, as in `T: Show + Next`. A form or choice type parameter does not take a promise.
 
 ```
 open "path".
 open "path" sharing a, b.
 ```
 
-`open` is a top-level item. The path is relative to the file that contains it. A path with no extension also tries `path.jtm` and then `path/mod.jtm`. The opened file is type-checked and run once. Calls check the opened task's parameter and result types. A file already on the open stack is an `import cycle`. `shared` may stand in front of `task`, `form`, or `choice`. When a file marks at least one name `shared`, an opener sees only those names. When it marks none, the opener sees every name that file defines. `open "path" sharing a, b.` keeps only those names, and a name that is not published is `` `a` is not shared by `path` ``. A name the opener does not see is an undefined variable. The opened file itself can still call its private names.
+`open` is a top-level item. The path is relative to the file that contains it. A path with no extension also tries `path.jtm` and then `path/mod.jtm`. The opened file is type-checked and run once. Calls check the opened task's parameter and result types. A file already on the open stack is an `import cycle`. `shared` may stand in front of `task`, `form`, `choice`, `error`, or `promise`. When a file marks at least one name `shared`, an opener sees only those names. When it marks none, the opener sees every name that file defines. `open "path" sharing a, b.` keeps only those names, and a name that is not published is `` `a` is not shared by `path` ``. A name the opener does not see is an undefined variable. The opened file itself can still call its private names.
 
 ## Standard library
 

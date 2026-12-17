@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use jtminus_resolve::{
-    builtin_seed, resolve, Builtin, EnumDef, ExprId, Extern, ExternFunction, Hir, ResolveSeed,
-    ResolvedChunk, ResolvedFunction, StructDef,
+    builtin_seed, resolve, Builtin, EnumDef, ExprId, Extern, ExternFunction, FulfillDef, Hir,
+    ResolveSeed, ResolvedChunk, ResolvedFunction, StructDef,
 };
 use jtminus_syntax::{parse, render, Diagnostic, Span};
 
@@ -101,6 +101,7 @@ pub enum Value {
     },
     /// Key-value pairs in insertion order. An existing key keeps its place.
     Map(Vec<(Value, Value)>),
+    Pair(Box<Value>, Box<Value>),
     Unit,
 }
 
@@ -117,6 +118,7 @@ impl Value {
             Value::Enum { .. } => "choice",
             Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => "task",
             Value::Map(_) => "table",
+            Value::Pair(_, _) => "pair",
             Value::Unit => "none",
         }
     }
@@ -180,6 +182,7 @@ impl std::fmt::Display for Value {
                     Ok(())
                 }
             }
+            Value::Pair(left, right) => write!(formatter, "pair[{left}, {right}]"),
             Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => {
                 write!(formatter, "task")
             }
@@ -196,6 +199,41 @@ impl std::fmt::Display for Value {
             Value::Unit => write!(formatter, "none"),
         }
     }
+}
+
+/// `got of pair[item, next]` advances a `Next` cursor. `miss` ends it.
+pub(crate) fn cursor_step(value: Value) -> Result<Option<(Value, Value)>, String> {
+    match value {
+        Value::Enum {
+            name,
+            variant,
+            fields,
+        } if name == "Option" && variant == "None" && fields.is_empty() => Ok(None),
+        Value::Enum {
+            name,
+            variant,
+            mut fields,
+        } if name == "Option" && variant == "Some" && fields.len() == 1 => {
+            match fields.pop().unwrap() {
+                Value::Pair(left, right) => Ok(Some((*left, *right))),
+                other => Err(format!("next yielded {other}, expected a pair")),
+            }
+        }
+        other => Err(format!("next yielded {other}, expected maybe of pair")),
+    }
+}
+
+pub(crate) fn witness(fulfills: &[FulfillDef], type_name: &str, method: &str) -> Option<u32> {
+    fulfills.iter().find_map(|fulfill| {
+        if fulfill.type_name != type_name {
+            return None;
+        }
+        fulfill
+            .methods
+            .iter()
+            .find(|slot| slot.name == method)
+            .map(|slot| slot.func)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +409,8 @@ pub struct Session {
     env: ExecEnv,
     structs: Vec<StructDef>,
     enums: Vec<EnumDef>,
+    promises: Vec<jtminus_resolve::PromiseDef>,
+    fulfills: Vec<FulfillDef>,
     loading: Vec<PathBuf>,
     loaded: HashSet<PathBuf>,
     /// Names a loaded file publishes. A file that marks nothing `shared`
@@ -412,6 +452,8 @@ impl Session {
             names,
             structs: Vec::new(),
             enums: Vec::new(),
+            promises: Vec::new(),
+            fulfills: Vec::new(),
             loading: Vec::new(),
             loaded: HashSet::new(),
             module_exports: HashMap::new(),
@@ -651,6 +693,8 @@ impl Session {
             function_count: self.env.functions.len() as u32,
             structs: self.structs.clone(),
             enums: self.enums.clone(),
+            promises: self.promises.clone(),
+            fulfills: self.fulfills.clone(),
         };
         let mut chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
         chunk.extern_functions = self
@@ -663,6 +707,7 @@ impl Session {
                 type_params: func.type_params.clone(),
                 param_tys: func.param_tys.clone(),
                 ret_ty: func.ret_ty.clone(),
+                bounds: func.bounds.clone(),
                 span: func.span,
             })
             .collect();
@@ -687,6 +732,8 @@ impl Session {
             .resize(chunk.global_count as usize, Value::Unit);
         self.structs = chunk.structs.clone();
         self.enums = chunk.enums.clone();
+        self.promises = chunk.promises.clone();
+        self.fulfills = chunk.fulfills.clone();
     }
 
     fn execute(&mut self, chunk: &ResolvedChunk) -> Result<Value, EvalError> {
@@ -712,6 +759,8 @@ impl Session {
         } else {
             self.structs = chunk.structs.clone();
             self.enums = chunk.enums.clone();
+            self.promises = chunk.promises.clone();
+            self.fulfills = chunk.fulfills.clone();
         }
         result.map_err(EvalError::Runtime)
     }
@@ -965,6 +1014,38 @@ forever(0)"#)
         assert!(rendered.contains("division by zero"));
         assert!(rendered.contains("1 / 0"));
         assert!(!rendered.contains("type error"));
+    }
+
+    #[test]
+    fn promises_iterators_and_custom_errors() {
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/promises.jtm"),
+        )
+        .unwrap();
+        let (_, output) = run(&source).unwrap();
+        assert_eq!(output, "point\n3\ngone\n");
+        let mut tree = Session::with_tree();
+        tree.eval(&source).unwrap();
+        assert_eq!(tree.output(), output);
+
+        assert_eq!(
+            value(
+                r#"hold p = pair[1, "a"].
+p's second"#
+            ),
+            Value::Str("a".to_string())
+        );
+
+        let rejected = r#"promise Show.
+  task show (self) text.
+.Show
+task present <T: Show> (value: T) text.
+  value's show().
+.present
+present(1)"#;
+        let error = run(rejected).unwrap_err();
+        let rendered = error.render("bad.jtm", rejected);
+        assert!(rendered.contains("does not fulfill Show"), "{rendered}");
     }
 
     #[test]

@@ -19,6 +19,7 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Install without Rust. `install.sh` checks `SHA256SUMS` and installs to `/usr/local/bin` or `~/.local/bin`. A version tag builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64. `Formula/jtminus.rb` is the Homebrew tap. `jtminus --version`, `jtminus update`, and `jtminus uninstall` are commands. `LICENSE` is MIT. `.github/workflows/ci.yml` checks format, clippy, and tests on Linux, macOS, and Windows.
 - [x] Everyday language. A task name and a method are values. A closure may take type parameters. Text compares with `<`, `<=`, `>`, and `>=`. `table[key: value]` is a literal, and `each` walks a table's keys. `open "pkg"` loads `pkg.jtm` or `pkg/mod.jtm`, and calls check opened parameter types. `jtminus lsp` completes names, jumps to definitions, and highlights tokens.
 - [x] Seal, chosen on 17 December 2026. The surface is `task`, `hold`, `ask`, `each`, `form`, `choice`, `pick`, and `note`. `SPEC.md` describes that spelling. A file that marks a name `shared` publishes only its shared names. `sharing` narrows one `open`.
+- [x] Core language. `promise` and `fulfill` name shared behaviour. `task present <T: Show>` requires that promise. `each` walks a form that fulfills `Next`. `pair[a, b]` is a two-value product. `error` and `fail` name a custom failure. `examples/promises.jtm` runs all four.
 
 That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, and an installer. The JT- compiler itself is still the Rust code in this repository. macOS builds are not signed or notarized.
 
@@ -26,11 +27,10 @@ That is a typed language with files, strings, maps, tests, formatting, a bytecod
 
 Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`. Decisions that the language leaves open are recorded in `DECISIONS.md`.
 
-1. **Core language.** Traits, generic constraints, iterators, a custom error type, and the number, mutability, memory, and macro decisions written in `SPEC.md` and `DECISIONS.md`. `shared` is the visibility rule.
-2. **Standard library, tooling, performance, and the learner book.**
-3. **Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
-4. **Self-host the JT- compiler.** A program written in JT- that reads JT- source, checked against the Rust engine. `examples/tiny.jtm` is the first hosted language. The compiler remains the Rust crates until that proof passes.
-5. **A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
+1. **Standard library, tooling, performance, and the learner book.**
+2. **Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
+3. **Self-host the JT- compiler.** A program written in JT- that reads JT- source, checked against the Rust engine. `examples/tiny.jtm` is the first hosted language. The compiler remains the Rust crates until that proof passes.
+4. **A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
 
 ## Design decisions
 
@@ -50,8 +50,8 @@ Work proceeds in this order. Each item should land with tests and an update to `
 The current grammar is Seal. `SPEC.md` is the full description. The shape a learner meets first:
 
 ```
-program  = { task | form | choice | open } { sentence }
-task     = "task" name "(" [param {"," param}] ")" [type] "." body "." name
+program  = { task | form | choice | error | promise | fulfill | open } { sentence }
+task     = "task" name [ "<" name [":" promise] ">" ] "(" [param {"," param}] ")" [type] "." body "." name
 hold     = "hold" name [":" type] "=" expr "."
 ask      = "ask" expr "." body [ "else" "." body ] ".ask"
 repeat   = "repeat" "while" expr "." body ".repeat"
@@ -63,10 +63,13 @@ open     = "open" text [ "sharing" name {"," name} ] "."
 type     = "whole" | "real" | "flag" | "text" | "none"
          | "list" "of" type | "table" "of" type "to" type
          | "maybe" "of" type | "outcome" "of" type "," type
+         | "pair" "of" type "," type
          | "task" "(" [type {"," type}] ")" type
 ```
 
-`skip.` and `leave.` belong inside `repeat` and `each`. `yield` leaves a task. `or back` leaves a task early from `miss` or `stuck`. `show expr.` prints. Comments start with `note`.
+`skip.` and `leave.` belong inside `repeat` and `each`. `yield` leaves a task. `fail expr.` leaves a task with `stuck of expr`. `or back` leaves a task early from `miss` or `stuck`. `show expr.` prints. Comments start with `note`.
+
+`promise Show.` lists tasks. `fulfill Show for Point.` supplies them. `T: Show` requires the promise. A form that fulfills `Next` can be the subject of `each`. `pair[left, right]` reads `'s first` and `'s second`. `error Name.` is a choice meant for the failure side of an outcome.
 
 `maybe of T` is `got of value` or `miss`. `outcome of T, E` is `done of value` or `stuck of value`. `pick` is exhaustive. A method takes `self` by value. `redo value's field = expr` updates a field.
 
@@ -78,7 +81,7 @@ A closure is `task (params) type.` body `.task`. It copies every outer binding i
 
 These are the present gaps. The build order is in "Still to build".
 
-- There is no promise, iterator protocol, or custom error type yet. `shared` is the visibility rule. `or back` only unwraps `maybe` and `outcome`.
+- `shared` is the visibility rule. `or back` only unwraps `maybe` and `outcome`. A promise method is a call, `value's show()`, not a task value.
 - `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` completes names, jumps to definitions in the same file, and highlights Seal tokens. `jtminus fmt` keeps `note` comments that sit outside strings and reprints the rest in a stable layout.
 - A form field is resolved from the value's known shape. Annotate a `hold` when the value comes back from `outcome`, as `examples/tiny.jtm` does with `hold step: Step`.
 - The JT- compiler and virtual machine are the Rust crates. `examples/tiny.jtm` is a separate interpreter that those crates run.

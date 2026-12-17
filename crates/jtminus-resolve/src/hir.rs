@@ -182,6 +182,18 @@ pub enum ExprKind {
         /// Outer places copied into the closure, in local-slot order.
         captures: Vec<Place>,
         local_count: u32,
+        bounds: Vec<Vec<String>>,
+    },
+    /// A call through a promise, resolved from the value's form at runtime.
+    PromiseCall {
+        receiver: ExprId,
+        method: String,
+        args: Vec<ExprId>,
+    },
+    Pair(ExprId, ExprId),
+    PairField {
+        target: ExprId,
+        second: bool,
     },
 }
 
@@ -242,6 +254,10 @@ pub enum StmtKind {
     Return {
         value: ExprId,
     },
+    /// `fail expr` — return `stuck of expr` from the current task.
+    Fail {
+        value: ExprId,
+    },
     Expr(ExprId),
 }
 
@@ -294,6 +310,7 @@ pub struct ExternFunction {
     pub type_params: Vec<String>,
     pub param_tys: Vec<Option<jtminus_syntax::TypeExpr>>,
     pub ret_ty: Option<jtminus_syntax::TypeExpr>,
+    pub bounds: Vec<Vec<String>>,
     pub span: Span,
 }
 
@@ -356,5 +373,41 @@ pub struct EnumDef {
     pub name: String,
     pub type_params: Vec<String>,
     pub variants: Vec<VariantDef>,
+    pub span: Span,
+}
+
+/// One task signature inside a promise. Parameters do not include `self`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseMethod {
+    pub name: String,
+    pub params: Vec<Option<TypeExpr>>,
+    pub ret: Option<TypeExpr>,
+}
+
+/// `promise Show.` Methods are signatures only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseDef {
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub methods: Vec<PromiseMethod>,
+    pub span: Span,
+}
+
+/// One task a form supplies for a promise. `func` is a session function index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FulfillMethod {
+    pub name: String,
+    pub params: Vec<Option<TypeExpr>>,
+    pub ret: Option<TypeExpr>,
+    pub func: u32,
+}
+
+/// `fulfill Show for Point.` The form's tasks live in the function table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FulfillDef {
+    pub promise: String,
+    pub type_args: Vec<TypeExpr>,
+    pub type_name: String,
+    pub methods: Vec<FulfillMethod>,
     pub span: Span,
 }

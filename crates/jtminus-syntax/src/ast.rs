@@ -216,10 +216,14 @@ pub enum ExprKind {
     /// `type_params` is empty unless the closure is written `fn<T>(...)`.
     Closure {
         type_params: Vec<String>,
+        /// Promise names required of each type parameter. Empty when there is no `:`.
+        bounds: Vec<Vec<String>>,
         params: Vec<Param>,
         ret: Option<TypeExpr>,
         body: ExprId,
     },
+    /// `pair[left, right]`.
+    Pair(ExprId, ExprId),
     /// `map{ key: value, ... }` in source order. An empty literal needs a type.
     MapLit(Vec<(ExprId, ExprId)>),
 }
@@ -255,6 +259,10 @@ pub enum StmtKind {
     Break,
     Continue,
     Return {
+        value: ExprId,
+    },
+    /// `fail expr.` yields `stuck of expr` from the current task.
+    Fail {
         value: ExprId,
     },
     Expr(ExprId),
@@ -304,6 +312,8 @@ pub struct EnumDecl {
     pub type_params: Vec<String>,
     pub variants: Vec<VariantDecl>,
     pub shared: bool,
+    /// `error Name` is a choice meant to be the failure side of an outcome.
+    pub is_error: bool,
     pub span: Span,
 }
 
@@ -316,6 +326,41 @@ pub struct Function {
     pub ret: Option<TypeExpr>,
     pub body: ExprId,
     pub shared: bool,
+    /// One list of promise names for each type parameter.
+    pub bounds: Vec<Vec<String>>,
+    pub span: Span,
+}
+
+/// A method signature inside a `promise`, with no body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseMethod {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// `promise Show.` A type fulfills it with `fulfill`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub type_params: Vec<String>,
+    pub methods: Vec<PromiseMethod>,
+    pub shared: bool,
+    pub span: Span,
+}
+
+/// `fulfill Show for Point.` The methods supply the promise for one form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FulfillDecl {
+    pub promise: String,
+    pub promise_span: Span,
+    pub type_args: Vec<TypeExpr>,
+    pub type_name: String,
+    pub type_span: Span,
+    pub methods: Vec<Method>,
     pub span: Span,
 }
 
@@ -333,6 +378,8 @@ pub struct Ast {
     pub functions: Vec<Function>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub promises: Vec<PromiseDecl>,
+    pub fulfills: Vec<FulfillDecl>,
     pub imports: Vec<Import>,
     pub stmts: Vec<Stmt>,
     pub exprs: Vec<Expr>,
@@ -346,6 +393,8 @@ impl Ast {
             functions: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
+            promises: Vec::new(),
+            fulfills: Vec::new(),
             imports: Vec::new(),
             stmts: Vec::new(),
             exprs: Vec::new(),

@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use crate::ast::{
     AssignTarget, Ast, BinaryOp, EnumDecl, ExprId, ExprKind, FieldDecl, FieldInit, FieldPat,
-    Function, InterpPart, MatchArm, Method, Param, Pattern, StmtId, StmtKind, StructDecl, TypeExpr,
-    UnaryOp, VariantDecl,
+    FulfillDecl, Function, InterpPart, MatchArm, Method, Param, Pattern, PromiseDecl,
+    PromiseMethod, StmtId, StmtKind, StructDecl, TypeExpr, UnaryOp, VariantDecl,
 };
 use crate::lexer::{self, TemplatePiece};
 use crate::span::Span;
@@ -44,6 +44,8 @@ impl<'a> Parser<'a> {
         let mut functions = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut promises = Vec::new();
+        let mut fulfills = Vec::new();
         let mut imports = Vec::new();
         let mut top_stmts = Vec::new();
         let mut tail = None;
@@ -55,11 +57,13 @@ impl<'a> Parser<'a> {
                 match self.tokens.get(self.index + 1).map(|token| &token.kind) {
                     Some(TokenKind::Task) => functions.push(self.parse_function()?),
                     Some(TokenKind::Form) => structs.push(self.parse_form()?),
-                    Some(TokenKind::Choice) => enums.push(self.parse_choice()?),
+                    Some(TokenKind::Choice) => enums.push(self.parse_choice(false)?),
+                    Some(TokenKind::Error) => enums.push(self.parse_choice(true)?),
+                    Some(TokenKind::Promise) => promises.push(self.parse_promise()?),
                     _ => {
-                        return Err(
-                            self.error("shared belongs on a top-level task, form, or choice")
-                        );
+                        return Err(self.error(
+                            "shared belongs on a top-level task, form, choice, error, or promise",
+                        ));
                     }
                 }
                 continue;
@@ -73,7 +77,19 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.at(&TokenKind::Choice) {
-                enums.push(self.parse_choice()?);
+                enums.push(self.parse_choice(false)?);
+                continue;
+            }
+            if self.at(&TokenKind::Error) {
+                enums.push(self.parse_choice(true)?);
+                continue;
+            }
+            if self.at(&TokenKind::Promise) {
+                promises.push(self.parse_promise()?);
+                continue;
+            }
+            if self.at(&TokenKind::Fulfill) {
+                fulfills.push(self.parse_fulfill()?);
                 continue;
             }
             if self.at(&TokenKind::Open) {
@@ -97,6 +113,8 @@ impl<'a> Parser<'a> {
         self.ast.functions = functions;
         self.ast.structs = structs;
         self.ast.enums = enums;
+        self.ast.promises = promises;
+        self.ast.fulfills = fulfills;
         self.ast.imports = imports;
         self.ast.top_stmts = top_stmts;
         self.ast.tail = tail;
@@ -159,6 +177,9 @@ impl<'a> Parser<'a> {
         if self.at(&TokenKind::Yield) {
             return Ok(Some(self.parse_yield()?));
         }
+        if self.at(&TokenKind::Fail) {
+            return Ok(Some(self.parse_fail()?));
+        }
         if self.at(&TokenKind::Show) {
             return Ok(Some(self.parse_show()?));
         }
@@ -217,7 +238,7 @@ impl<'a> Parser<'a> {
         let start = self.bump().span;
         let name_token = self.expect_ident("expected task name")?;
         let (name, name_span) = ident_of(name_token)?;
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         let saved = self.type_params.len();
         self.type_params.extend(type_params.iter().cloned());
         let result = self.finish_callable();
@@ -233,6 +254,7 @@ impl<'a> Parser<'a> {
             ret,
             body,
             shared,
+            bounds,
             span: start.cover(end),
         })
     }
@@ -274,12 +296,13 @@ impl<'a> Parser<'a> {
         Ok(Param { name, span, ty })
     }
 
-    fn parse_type_params(&mut self) -> Result<Vec<String>, SyntaxError> {
+    fn parse_type_params(&mut self) -> Result<(Vec<String>, Vec<Vec<String>>), SyntaxError> {
         if !self.at(&TokenKind::Lt) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         self.bump();
         let mut names = Vec::new();
+        let mut bounds = Vec::new();
         if !self.at(&TokenKind::Gt) {
             loop {
                 let token = self.expect_ident("expected type parameter")?;
@@ -293,6 +316,19 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 names.push(name);
+                let mut promised = Vec::new();
+                if self.eat(&TokenKind::Colon) {
+                    loop {
+                        let token = self.expect_ident("expected a promise name")?;
+                        let (promise, _) = ident_of(token)?;
+                        promised.push(promise);
+                        if self.eat(&TokenKind::Plus) {
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                bounds.push(promised);
                 if self.eat(&TokenKind::Comma) {
                     continue;
                 }
@@ -300,7 +336,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokenKind::Gt, "expected `>`")?;
-        Ok(names)
+        Ok((names, bounds))
     }
 
     fn parse_open(&mut self) -> Result<crate::ast::Import, SyntaxError> {
@@ -339,7 +375,10 @@ impl<'a> Parser<'a> {
         let name_token = self.expect_ident("expected form name")?;
         let (name, name_span) = ident_of(name_token)?;
         self.known_types.insert(name.clone());
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
+        if bounds.iter().any(|bound| !bound.is_empty()) {
+            return Err(self.error("a form type parameter does not take a promise"));
+        }
         let saved = self.type_params.len();
         self.type_params.extend(type_params.iter().cloned());
         self.expect(&TokenKind::Period, "expected `.`")?;
@@ -385,7 +424,7 @@ impl<'a> Parser<'a> {
         let start = self.bump().span;
         let name_token = self.expect_ident("expected method name")?;
         let (name, name_span) = ident_of(name_token)?;
-        let type_params = self.parse_type_params()?;
+        let (type_params, _) = self.parse_type_params()?;
         if !type_params.is_empty() {
             return Err(self.error("a form task does not take type parameters yet"));
         }
@@ -439,20 +478,31 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_choice(&mut self) -> Result<EnumDecl, SyntaxError> {
+    fn parse_choice(&mut self, is_error: bool) -> Result<EnumDecl, SyntaxError> {
         let shared = self.eat(&TokenKind::Shared);
         let start = self.bump().span;
-        let name_token = self.expect_ident("expected choice name")?;
+        let name_token = self.expect_ident(if is_error {
+            "expected error name"
+        } else {
+            "expected choice name"
+        })?;
         let (name, name_span) = ident_of(name_token)?;
         self.known_types.insert(name.clone());
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
+        if bounds.iter().any(|bound| !bound.is_empty()) {
+            return Err(self.error("a choice type parameter does not take a promise"));
+        }
         self.expect(&TokenKind::Period, "expected `.`")?;
         let mut variants = Vec::new();
         while !matches!(self.peek().kind, TokenKind::Closer(_)) && !self.at(&TokenKind::Eof) {
             variants.push(self.parse_arm_decl()?);
         }
         if variants.is_empty() {
-            return Err(self.error("a choice needs at least one arm"));
+            return Err(self.error(if is_error {
+                "an error needs at least one arm"
+            } else {
+                "a choice needs at least one arm"
+            }));
         }
         self.expect_closer(&name)?;
         let end = self.previous_span();
@@ -463,8 +513,130 @@ impl<'a> Parser<'a> {
             type_params,
             variants,
             shared,
+            is_error,
             span: start.cover(end),
         })
+    }
+
+    fn parse_promise(&mut self) -> Result<PromiseDecl, SyntaxError> {
+        let shared = self.eat(&TokenKind::Shared);
+        let start = self.bump().span;
+        let name_token = self.expect_ident("expected promise name")?;
+        let (name, name_span) = ident_of(name_token)?;
+        let (type_params, bounds) = self.parse_type_params()?;
+        if bounds.iter().any(|bound| !bound.is_empty()) {
+            return Err(self.error("a promise type parameter does not take a promise"));
+        }
+        let saved = self.type_params.len();
+        self.type_params.push("Self".to_string());
+        self.type_params.extend(type_params.iter().cloned());
+        self.expect(&TokenKind::Period, "expected `.`")?;
+        let mut methods = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Closer(_)) && !self.at(&TokenKind::Eof) {
+            methods.push(self.parse_promise_method()?);
+        }
+        if methods.is_empty() {
+            return Err(self.error("a promise needs at least one task"));
+        }
+        self.expect_closer(&name)?;
+        self.type_params.truncate(saved);
+        let end = self.previous_span();
+        Ok(PromiseDecl {
+            name,
+            name_span,
+            type_params,
+            methods,
+            shared,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_promise_method(&mut self) -> Result<PromiseMethod, SyntaxError> {
+        self.expect(&TokenKind::Task, "expected `task`")?;
+        let start = self.previous_span();
+        let name_token = self.expect_ident("expected task name")?;
+        let (name, name_span) = ident_of(name_token)?;
+        self.expect(&TokenKind::LParen, "expected `(`")?;
+        if !self.at_ident("self") {
+            return Err(self.error("a promise task starts with self"));
+        }
+        self.bump();
+        let mut params = Vec::new();
+        if self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RParen) {
+            loop {
+                params.push(self.parse_param()?);
+                if self.eat(&TokenKind::Comma) {
+                    continue;
+                }
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, "expected `)`")?;
+        let ret = if self.at_type() {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        self.expect(&TokenKind::Period, "expected `.`")?;
+        Ok(PromiseMethod {
+            name,
+            name_span,
+            params,
+            ret,
+            span: start.cover(self.previous_span()),
+        })
+    }
+
+    fn parse_fulfill(&mut self) -> Result<FulfillDecl, SyntaxError> {
+        let start = self.bump().span;
+        let promise_token = self.expect_ident("expected promise name")?;
+        let (promise, promise_span) = ident_of(promise_token)?;
+        let mut type_args = Vec::new();
+        if self.eat(&TokenKind::Of) {
+            loop {
+                type_args.push(self.parse_ty(false)?);
+                if self.eat(&TokenKind::Comma) {
+                    continue;
+                }
+                break;
+            }
+        }
+        self.expect(&TokenKind::For, "expected `for`")?;
+        let type_token = self.expect_ident("expected the form this fulfills")?;
+        let (type_name, type_span) = ident_of(type_token)?;
+        self.expect(&TokenKind::Period, "expected `.`")?;
+        let saved = self.type_params.len();
+        self.type_params.push("Self".to_string());
+        let mut methods = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::Closer(_)) && !self.at(&TokenKind::Eof) {
+            if !self.at(&TokenKind::Task) {
+                return Err(self.error("expected `task`"));
+            }
+            methods.push(self.parse_method()?);
+        }
+        if methods.is_empty() {
+            return Err(self.error("a fulfillment needs at least one task"));
+        }
+        self.expect_closer(&promise)?;
+        self.type_params.truncate(saved);
+        let end = self.previous_span();
+        Ok(FulfillDecl {
+            promise,
+            promise_span,
+            type_args,
+            type_name,
+            type_span,
+            methods,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_fail(&mut self) -> Result<StmtId, SyntaxError> {
+        let start = self.bump().span;
+        let value = self.parse_expr(0)?;
+        self.expect(&TokenKind::Period, "expected `.`")?;
+        let span = start.cover(self.previous_span());
+        Ok(self.ast.push_stmt(StmtKind::Fail { value }, span))
     }
 
     fn parse_arm_decl(&mut self) -> Result<VariantDecl, SyntaxError> {
@@ -681,6 +853,16 @@ impl<'a> Parser<'a> {
                 args: vec![self.parse_ty(false)?],
             });
         }
+        if self.eat(&TokenKind::Pair) {
+            self.expect(&TokenKind::Of, "expected `of`")?;
+            let left = self.parse_ty(false)?;
+            self.expect(&TokenKind::Comma, "expected `,`")?;
+            let right = self.parse_ty(false)?;
+            return Ok(TypeExpr::App {
+                name: "Pair".to_string(),
+                args: vec![left, right],
+            });
+        }
         if self.eat(&TokenKind::Outcome) {
             self.expect(&TokenKind::Of, "expected `of`")?;
             let ok = self.parse_ty(false)?;
@@ -743,6 +925,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Table
                 | TokenKind::Maybe
                 | TokenKind::Outcome
+                | TokenKind::Pair
                 | TokenKind::Task
                 | TokenKind::LParen
                 | TokenKind::Ident(_)
@@ -849,9 +1032,11 @@ impl<'a> Parser<'a> {
             TokenKind::Miss => self.parse_builtin_ctor("miss", 0, token.span),
             TokenKind::Done => self.parse_builtin_ctor("Ok", 1, token.span),
             TokenKind::Stuck => self.parse_builtin_ctor("Err", 1, token.span),
-            TokenKind::Whole | TokenKind::Text | TokenKind::List | TokenKind::Table => {
-                self.parse_soft_name(&token)
-            }
+            TokenKind::Whole
+            | TokenKind::Text
+            | TokenKind::List
+            | TokenKind::Table
+            | TokenKind::Pair => self.parse_soft_name(&token),
             TokenKind::Skip => self.parse_named("skip", token.span),
             TokenKind::Leave => self.parse_named("leave", token.span),
             TokenKind::Ask => self.parse_ask(),
@@ -901,13 +1086,18 @@ impl<'a> Parser<'a> {
         let name = name_word(&token.kind).unwrap_or("name").to_string();
         let call = matches!(token.kind, TokenKind::Whole | TokenKind::Text)
             && self.looking_at(1, &TokenKind::LParen);
-        let list = matches!(token.kind, TokenKind::List | TokenKind::Table)
-            && self.looking_at(1, &TokenKind::LBracket);
+        let list = matches!(
+            token.kind,
+            TokenKind::List | TokenKind::Table | TokenKind::Pair
+        ) && self.looking_at(1, &TokenKind::LBracket);
         if call {
             return self.parse_converter(&name, token.span);
         }
         if list && matches!(token.kind, TokenKind::List) {
             return self.parse_list(token.span);
+        }
+        if list && matches!(token.kind, TokenKind::Pair) {
+            return self.parse_pair(token.span);
         }
         if list {
             return self.parse_table(token.span);
@@ -943,6 +1133,21 @@ impl<'a> Parser<'a> {
         }
         let end = self.expect(&TokenKind::RBracket, "expected `]`")?.span;
         Ok(self.ast.push_expr(ExprKind::Array(elems), start.cover(end)))
+    }
+
+    fn parse_pair(&mut self, start: Span) -> Result<ExprId, SyntaxError> {
+        self.bump();
+        self.expect(&TokenKind::LBracket, "expected `[`")?;
+        let left = self.parse_expr(0)?;
+        self.expect(&TokenKind::Comma, "expected `,`")?;
+        let right = self.parse_expr(0)?;
+        if self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RBracket) {
+            return Err(self.error("a pair holds two values"));
+        }
+        let end = self.expect(&TokenKind::RBracket, "expected `]`")?.span;
+        Ok(self
+            .ast
+            .push_expr(ExprKind::Pair(left, right), start.cover(end)))
     }
 
     fn parse_table(&mut self, start: Span) -> Result<ExprId, SyntaxError> {
@@ -1208,7 +1413,7 @@ impl<'a> Parser<'a> {
 
     fn parse_closure(&mut self) -> Result<ExprId, SyntaxError> {
         let start = self.bump().span;
-        let type_params = self.parse_type_params()?;
+        let (type_params, bounds) = self.parse_type_params()?;
         let saved = self.type_params.len();
         self.type_params.extend(type_params.iter().cloned());
         self.expect(&TokenKind::LParen, "expected `(`")?;
@@ -1236,6 +1441,7 @@ impl<'a> Parser<'a> {
         Ok(self.ast.push_expr(
             ExprKind::Closure {
                 type_params,
+                bounds,
                 params,
                 ret,
                 body,
@@ -1550,6 +1756,13 @@ fn name_word(kind: &TokenKind) -> Option<&str> {
         TokenKind::Outcome => Some("outcome"),
         TokenKind::Skip => Some("skip"),
         TokenKind::Leave => Some("leave"),
+        TokenKind::For => Some("for"),
+        TokenKind::Promise => Some("promise"),
+        TokenKind::Fulfill => Some("fulfill"),
+        TokenKind::Fail => Some("fail"),
+        TokenKind::Error => Some("error"),
+        TokenKind::Pair => Some("pair"),
+        TokenKind::Show => Some("show"),
         _ => None,
     }
 }
@@ -1574,7 +1787,7 @@ fn declared_type_names(tokens: &[Token]) -> HashSet<String> {
         match &token.kind {
             TokenKind::LParen | TokenKind::LBracket => depth += 1,
             TokenKind::RParen | TokenKind::RBracket => depth -= 1,
-            TokenKind::Form | TokenKind::Choice if depth == 0 => {
+            TokenKind::Form | TokenKind::Choice | TokenKind::Error if depth == 0 => {
                 if let Some(TokenKind::Ident(name)) = tokens.get(index + 1).map(|next| &next.kind) {
                     names.insert(name.clone());
                 }
