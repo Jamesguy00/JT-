@@ -1,0 +1,27 @@
+fn primes(limit: int) -> [int] {
+  let marks = [];
+  let i = 0;
+  while i < limit {
+    marks = push(marks, true);
+    i = i + 1;
+  }
+  let found = [];
+  let n = 2;
+  while n < limit {
+    if marks[n] {
+      found = push(found, n);
+      let m = n * n;
+      while m < limit {
+        marks[m] = false;
+        m = m + n;
+      }
+    }
+    n = n + 1;
+  }
+  found
+}
+
+let found = primes(30);
+print(len(found));
+print(found[0]);
+print(found[len(found) - 1]);

@@ -140,6 +140,8 @@ pub enum RuntimeErrorKind {
     IndexOutOfBounds,
     TypeError(String),
     CallStackOverflow,
+    AssertionFailed,
+    InvalidInteger,
 }
 
 impl RuntimeError {
@@ -151,6 +153,8 @@ impl RuntimeError {
             RuntimeErrorKind::IndexOutOfBounds => "index out of bounds".to_string(),
             RuntimeErrorKind::TypeError(message) => message.clone(),
             RuntimeErrorKind::CallStackOverflow => "call stack overflow".to_string(),
+            RuntimeErrorKind::AssertionFailed => "assertion failed".to_string(),
+            RuntimeErrorKind::InvalidInteger => "invalid integer".to_string(),
         }
     }
 }
@@ -713,6 +717,39 @@ mod tests {
         let rendered = error.render("a.jtm", "import \"b.jtm\";\n");
         assert!(rendered.contains("import cycle"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stdlib_measures_builds_and_converts() {
+        let (value, output) = run("let items = push(push([], 3), -8);
+             items = push(items, 5);
+             print(len(items));
+             print(len(\"hé\"));
+             print(min(items[0], items[1]));
+             print(max(abs(items[1]), items[2]));
+             print(str(items[0]) + \"n\");
+             print(int(\"42\"));
+             print(int(3.9));
+             assert(len(items) == 3);
+             items")
+        .unwrap();
+        assert_eq!(
+            value,
+            Value::Array(vec![Value::Int(3), Value::Int(-8), Value::Int(5)])
+        );
+        assert_eq!(output, "3\n2\n-8\n8\n3n\n42\n3\n");
+        let error = run("assert(1 == 2);").unwrap_err();
+        assert!(error
+            .render("test.jtm", "assert(1 == 2);")
+            .contains("assertion failed"));
+        let error = run("int(\"no\")").unwrap_err();
+        assert!(error
+            .render("test.jtm", "int(\"no\")")
+            .contains("invalid integer"));
+        let error = run("len(1)").unwrap_err();
+        assert!(error
+            .render("test.jtm", "len(1)")
+            .contains("cannot take the length"));
     }
 
     #[test]

@@ -14,9 +14,9 @@ mod hir;
 mod types;
 
 pub use hir::{
-    Adt, Callee, EnumDef, Expr, ExprId, ExprKind, Extern, FieldDef, Hir, InterpPart, LValue,
-    MatchArm, MethodDef, Pattern, Place, Stmt, StmtId, StmtKind, StructDef, Symbol, SymbolKind,
-    VariantDef,
+    Adt, Builtin, Callee, EnumDef, Expr, ExprId, ExprKind, Extern, FieldDef, Hir, InterpPart,
+    LValue, MatchArm, MethodDef, Pattern, Place, Stmt, StmtId, StmtKind, StructDef, Symbol,
+    SymbolKind, VariantDef,
 };
 pub use types::{typecheck, StaticChecker, Ty};
 
@@ -32,10 +32,24 @@ pub struct ResolveSeed {
     pub enums: Vec<EnumDef>,
 }
 
-/// The built-in `print` function, and nothing else.
+fn builtin(which: Builtin, arity: u32) -> Extern {
+    Extern::Builtin { which, arity }
+}
+
+/// Names that exist before any user code runs.
 pub fn builtin_seed() -> ResolveSeed {
     ResolveSeed {
-        bindings: vec![("print".to_string(), Extern::Builtin { arity: 1 })],
+        bindings: vec![
+            ("print".to_string(), builtin(Builtin::Print, 1)),
+            ("len".to_string(), builtin(Builtin::Len, 1)),
+            ("abs".to_string(), builtin(Builtin::Abs, 1)),
+            ("min".to_string(), builtin(Builtin::Min, 2)),
+            ("max".to_string(), builtin(Builtin::Max, 2)),
+            ("push".to_string(), builtin(Builtin::Push, 2)),
+            ("str".to_string(), builtin(Builtin::Str, 1)),
+            ("int".to_string(), builtin(Builtin::Int, 1)),
+            ("assert".to_string(), builtin(Builtin::Assert, 1)),
+        ],
         global_count: 0,
         function_count: 0,
         structs: Vec::new(),
@@ -106,7 +120,7 @@ enum Binding {
     Global(u32),
     Local(u32),
     Function { index: u32, arity: u32 },
-    Builtin { arity: u32 },
+    Builtin { which: Builtin, arity: u32 },
     Struct(u32),
     Enum(u32),
 }
@@ -123,7 +137,7 @@ impl From<Extern> for Binding {
         match binding {
             Extern::Global(slot) => Binding::Global(slot),
             Extern::Function { index, arity } => Binding::Function { index, arity },
-            Extern::Builtin { arity } => Binding::Builtin { arity },
+            Extern::Builtin { which, arity } => Binding::Builtin { which, arity },
             Extern::Struct(index) => Binding::Struct(index),
             Extern::Enum(index) => Binding::Enum(index),
         }
@@ -495,9 +509,9 @@ impl<'a> Resolver<'a> {
                 self.check_arity(name, arity, argc, span);
                 Callee::Function(index)
             }
-            Some((Binding::Builtin { arity }, _)) => {
+            Some((Binding::Builtin { which, arity }, _)) => {
                 self.check_arity(name, arity, argc, span);
-                Callee::Builtin
+                Callee::Builtin(which)
             }
             Some((Binding::Global(slot), depth)) => {
                 let place = self.capture_if_needed(Place::Global(slot), depth);
@@ -509,11 +523,11 @@ impl<'a> Resolver<'a> {
             }
             Some((Binding::Struct(_) | Binding::Enum(_), _)) => {
                 self.error(expr.span, format!("`{name}` is not a function"));
-                Callee::Builtin
+                Callee::Builtin(Builtin::Print)
             }
             None => {
                 self.error(expr.span, format!("undefined variable `{name}`"));
-                Callee::Builtin
+                Callee::Builtin(Builtin::Print)
             }
         }
     }

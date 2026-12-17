@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use jtminus_syntax::{BinaryOp, Diagnostic, Span, TypeExpr, UnaryOp};
 
 use crate::{
-    Adt, Callee, ExprId, ExprKind, InterpPart, LValue, MatchArm, Pattern, Place, ResolvedChunk,
-    StmtId, StmtKind, SymbolKind, TypeChecker,
+    Adt, Builtin, Callee, ExprId, ExprKind, InterpPart, LValue, MatchArm, Pattern, Place,
+    ResolvedChunk, StmtId, StmtKind, SymbolKind, TypeChecker,
 };
 
 /// A solved type. During inference, variables live only inside the checker.
@@ -1199,10 +1199,13 @@ impl<'a> Cx<'a> {
     }
 
     fn arith(&mut self, op: BinaryOp, lhs: u32, rhs: u32, span: Span) -> u32 {
+        self.numeric(arith_verb(op), lhs, rhs, span)
+    }
+
+    fn numeric(&mut self, verb: &str, lhs: u32, rhs: u32, span: Span) -> u32 {
         if self.is_error(lhs) || self.is_error(rhs) {
             return self.error;
         }
-        let verb = arith_verb(op);
         match (self.node(lhs), self.node(rhs)) {
             (Node::Error, _) | (_, Node::Error) => self.error,
             (Node::Int, Node::Int) => self.int,
@@ -1399,14 +1402,135 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn call(&mut self, callee: Callee, args: &[ExprId], span: Span) -> u32 {
-        match callee {
-            Callee::Builtin => {
+    fn builtin_call(&mut self, which: Builtin, args: &[ExprId], span: Span) -> u32 {
+        match which {
+            Builtin::Print | Builtin::Str => {
                 for arg in args {
                     self.eval_expr(*arg, None);
                 }
+                if which == Builtin::Str {
+                    self.str_ty
+                } else {
+                    self.unit
+                }
+            }
+            Builtin::Len => {
+                let Some(arg) = args.first().copied() else {
+                    return self.error;
+                };
+                let ty = self.eval_expr(arg, None);
+                match self.node(ty) {
+                    Node::Array(_) | Node::Str | Node::Error => {}
+                    Node::Unbound => {
+                        let elem = self.fresh();
+                        let array = self.array_ty(elem);
+                        self.unify(ty, array, span);
+                    }
+                    _ => {
+                        let name = self.render(ty);
+                        self.error(
+                            span,
+                            format!("type error: cannot take the length of {name}"),
+                        );
+                    }
+                }
+                self.int
+            }
+            Builtin::Abs => {
+                let Some(arg) = args.first().copied() else {
+                    return self.error;
+                };
+                let ty = self.eval_expr(arg, None);
+                self.numeric_unary(ty, span)
+            }
+            Builtin::Min | Builtin::Max => {
+                if args.len() != 2 {
+                    return self.error;
+                }
+                let left = self.eval_expr(args[0], None);
+                let right = self.eval_expr(args[1], None);
+                self.numeric("order", left, right, span)
+            }
+            Builtin::Push => self.push_type(args, span),
+            Builtin::Int => {
+                let Some(arg) = args.first().copied() else {
+                    return self.error;
+                };
+                let ty = self.eval_expr(arg, None);
+                match self.node(ty) {
+                    Node::Int | Node::Float | Node::Str | Node::Error => {}
+                    Node::Unbound => {
+                        self.unify(ty, self.str_ty, span);
+                    }
+                    _ => {
+                        let name = self.render(ty);
+                        self.error(span, format!("type error: cannot convert {name} to int"));
+                    }
+                }
+                self.int
+            }
+            Builtin::Assert => {
+                let Some(arg) = args.first().copied() else {
+                    return self.error;
+                };
+                let ty = self.eval_expr(arg, Some(self.bool_ty));
+                self.unify(ty, self.bool_ty, span);
                 self.unit
             }
+        }
+    }
+
+    fn numeric_unary(&mut self, arg: u32, span: Span) -> u32 {
+        if self.is_error(arg) {
+            return self.error;
+        }
+        match self.node(arg) {
+            Node::Int | Node::Unbound => {
+                self.unify(arg, self.int, span);
+                self.int
+            }
+            Node::Float => self.float,
+            Node::Num => self.find(arg),
+            Node::Error => self.error,
+            _ => {
+                let name = self.render(arg);
+                self.error(span, format!("type error: expected a number, found {name}"));
+                self.error
+            }
+        }
+    }
+
+    fn push_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        if args.len() != 2 {
+            return self.error;
+        }
+        let array = self.eval_expr(args[0], None);
+        let elem = match self.node(array) {
+            Node::Array(elem) => Some(elem),
+            Node::Unbound => {
+                let elem = self.fresh();
+                let array_ty = self.array_ty(elem);
+                self.unify(array, array_ty, span);
+                Some(elem)
+            }
+            Node::Error => None,
+            _ => {
+                let name = self.render(array);
+                self.error(span, format!("type error: cannot push onto {name}"));
+                None
+            }
+        };
+        if let Some(elem) = elem {
+            self.eval_expr(args[1], Some(elem));
+        } else {
+            self.eval_expr(args[1], None);
+        }
+        self.find(array)
+    }
+
+    fn call(&mut self, callee: Callee, args: &[ExprId], span: Span) -> u32 {
+        match callee {
+            Callee::Builtin(which) => self.builtin_call(which, args, span),
             Callee::Function(index) => {
                 let Some(sig) = self.sigs.get(&index).cloned() else {
                     for arg in args {

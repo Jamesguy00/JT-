@@ -6,7 +6,7 @@
 - [x] M0.2 — Static types and core data: `int`, `float`, `bool`, `str`, `unit`, arrays, function types, local inference, `for`, `break`, `continue`, string index/slice/interpolation, array literals and index assignment.
 - [x] M0.3 — Structs, enums, and pattern matching. `struct` fields and methods, `enum` payloads, `Option<T>`, `Result<T, E>`, exhaustive `match` with guards, and `?`.
 - [x] M0.4 — Closures, generics, and modules. Anonymous `fn` values capture by value, functions and algebraic types take type parameters, and `import` loads a file once and rejects cycles.
-- [ ] M0.5 — Standard library and real programs.
+- [x] M0.5 — Standard library and real programs. `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` sit beside `print`. `examples/sieve.jtm` finds primes.
 - [ ] M0.6 — Bytecode VM and differential testing.
 - [ ] M0.7 — `fmt`, `check`, `test`, and a minimal LSP.
 - [ ] M0.8 — Self-hosting proof and polish.
@@ -90,11 +90,14 @@ import  = "import" string ";"
 
 A closure is a value of function type. It copies every outer binding it reads. `return` inside a closure returns from the closure. `fn id<T>(x: T) -> T` and `struct Box<T>` / `enum List<T>` are generic. A use supplies or infers the type arguments. `import "other.jtm";` loads that file relative to the importer, runs it once, and publishes its names. Importing a file already on the load stack is `import cycle`.
 
+## M0.5 standard library
+
+`len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` are built in next to `print`. `push` returns a new array. `int` truncates a float toward zero and parses a decimal string. `examples/sieve.jtm` builds the primes below 30 with those operations.
+
 ## Known limitations
 
 - A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
 - Closures do not take their own type parameters.
-- The only built-in is `print` (M0.5).
 - The only backend is the tree-walk interpreter (M0.6).
 - There is no formatter, check-only mode, test runner, or language server (M0.7).
 - The implementation is in Rust, not yet self-hosted (M0.8).

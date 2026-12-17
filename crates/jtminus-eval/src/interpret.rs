@@ -5,8 +5,8 @@
 //! `if` expressions. A function that sees either one reports a runtime error.
 
 use jtminus_resolve::{
-    Adt, Callee, EnumDef, ExprId, ExprKind, Hir, InterpPart, LValue, MatchArm, Pattern, Place,
-    ResolvedChunk, ResolvedFunction, StmtId, StmtKind, StructDef,
+    Adt, Builtin, Callee, EnumDef, ExprId, ExprKind, Hir, InterpPart, LValue, MatchArm, Pattern,
+    Place, ResolvedChunk, ResolvedFunction, StmtId, StmtKind, StructDef,
 };
 use jtminus_syntax::{BinaryOp, Span, UnaryOp};
 
@@ -364,11 +364,7 @@ impl Vm<'_> {
             values.push(self.eval(which, *arg)?);
         }
         match callee {
-            Callee::Builtin => {
-                let value = values.first().cloned().unwrap_or(Value::Unit);
-                self.print_value(&value);
-                Ok(Value::Unit)
-            }
+            Callee::Builtin(which) => self.builtin(which, values, span),
             Callee::Function(index) => self.call(index as usize, values, span),
             Callee::Value(callee) => {
                 let callee = self.eval(which, callee)?;
@@ -698,6 +694,127 @@ impl Vm<'_> {
                     self.write_path(&mut field.1, rest, value, span)
                 }
             }
+        }
+    }
+
+    fn builtin(&mut self, which: Builtin, values: Vec<Value>, span: Span) -> Result<Value, Early> {
+        match which {
+            Builtin::Print => {
+                let value = values.first().cloned().unwrap_or(Value::Unit);
+                self.print_value(&value);
+                Ok(Value::Unit)
+            }
+            Builtin::Len => {
+                let Some(value) = values.first() else {
+                    return Err(type_error(span, "len needs a value").into());
+                };
+                let len = match value {
+                    Value::Array(items) => items.len() as i64,
+                    Value::Str(text) => text.chars().count() as i64,
+                    other => {
+                        return Err(type_error(
+                            span,
+                            format!("cannot take the length of {}", other.type_name()),
+                        )
+                        .into());
+                    }
+                };
+                Ok(Value::Int(len))
+            }
+            Builtin::Abs => self.abs_value(values.first(), span),
+            Builtin::Min => self.extreme(values, span, true),
+            Builtin::Max => self.extreme(values, span, false),
+            Builtin::Push => match (values.first(), values.get(1)) {
+                (Some(Value::Array(items)), Some(elem)) => {
+                    let mut next = items.clone();
+                    next.push(elem.clone());
+                    Ok(Value::Array(next))
+                }
+                (Some(other), _) => {
+                    Err(type_error(span, format!("cannot push onto {}", other.type_name())).into())
+                }
+                _ => Err(type_error(span, "push needs an array and a value").into()),
+            },
+            Builtin::Str => {
+                let value = values.first().cloned().unwrap_or(Value::Unit);
+                Ok(Value::Str(value.to_string()))
+            }
+            Builtin::Int => self.to_int(values.first(), span),
+            Builtin::Assert => match values.first() {
+                Some(Value::Bool(true)) => Ok(Value::Unit),
+                Some(Value::Bool(false)) => Err(RuntimeError {
+                    span,
+                    kind: RuntimeErrorKind::AssertionFailed,
+                }
+                .into()),
+                Some(other) => {
+                    Err(type_error(span, format!("cannot assert {}", other.type_name())).into())
+                }
+                None => Err(type_error(span, "assert needs a condition").into()),
+            },
+        }
+    }
+
+    fn abs_value(&self, value: Option<&Value>, span: Span) -> Result<Value, Early> {
+        match value {
+            Some(Value::Int(number)) => number
+                .checked_abs()
+                .map(Value::Int)
+                .ok_or_else(|| overflow(span).into()),
+            Some(Value::Float(bits)) => Ok(Value::Float(f64::from_bits(*bits).abs().to_bits())),
+            Some(other) => Err(type_error(
+                span,
+                format!("cannot take the absolute value of {}", other.type_name()),
+            )
+            .into()),
+            None => Err(type_error(span, "abs needs a number").into()),
+        }
+    }
+
+    fn extreme(&self, values: Vec<Value>, span: Span, want_min: bool) -> Result<Value, Early> {
+        let (Some(left), Some(right)) = (values.first(), values.get(1)) else {
+            return Err(type_error(span, "min and max need two numbers").into());
+        };
+        if involves_float(left, right) {
+            let (Some(left_n), Some(right_n)) = (as_float(left), as_float(right)) else {
+                return Err(type_error(span, "min and max need two numbers").into());
+            };
+            let pick_left = if want_min {
+                left_n <= right_n
+            } else {
+                left_n >= right_n
+            };
+            let chosen = if pick_left { left_n } else { right_n };
+            return Ok(Value::Float(chosen.to_bits()));
+        }
+        match (left, right) {
+            (Value::Int(left_n), Value::Int(right_n)) => {
+                let chosen = if want_min {
+                    (*left_n).min(*right_n)
+                } else {
+                    (*left_n).max(*right_n)
+                };
+                Ok(Value::Int(chosen))
+            }
+            _ => Err(type_error(span, "min and max need two numbers").into()),
+        }
+    }
+
+    fn to_int(&self, value: Option<&Value>, span: Span) -> Result<Value, Early> {
+        match value {
+            Some(Value::Int(number)) => Ok(Value::Int(*number)),
+            Some(Value::Float(bits)) => float_to_int(f64::from_bits(*bits), span).map(Value::Int),
+            Some(Value::Str(text)) => text.parse::<i64>().map(Value::Int).map_err(|_| {
+                RuntimeError {
+                    span,
+                    kind: RuntimeErrorKind::InvalidInteger,
+                }
+                .into()
+            }),
+            Some(other) => {
+                Err(type_error(span, format!("cannot convert {} to int", other.type_name())).into())
+            }
+            None => Err(type_error(span, "int needs a value").into()),
         }
     }
 
@@ -1088,6 +1205,14 @@ fn same_type(left: &Value, right: &Value) -> bool {
 
 fn involves_float(left: &Value, right: &Value) -> bool {
     matches!(left, Value::Float(_)) || matches!(right, Value::Float(_))
+}
+
+fn float_to_int(number: f64, span: Span) -> Result<i64, Early> {
+    let truncated = number.trunc();
+    if !truncated.is_finite() || truncated < i64::MIN as f64 || truncated >= 9223372036854775808.0 {
+        return Err(overflow(span).into());
+    }
+    Ok(truncated as i64)
 }
 
 fn as_float(value: &Value) -> Option<f64> {

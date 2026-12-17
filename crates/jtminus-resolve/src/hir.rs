@@ -37,10 +37,24 @@ pub enum Adt {
     Result,
 }
 
+/// A function provided by the language rather than by user code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    Print,
+    Len,
+    Abs,
+    Min,
+    Max,
+    Push,
+    Str,
+    Int,
+    Assert,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Callee {
     Function(u32),
-    Builtin,
+    Builtin(Builtin),
     /// Call a value, usually a closure.
     Value(ExprId),
 }
@@ -228,7 +242,7 @@ pub enum SymbolKind {
     Global(u32),
     Local(u32),
     Function { index: u32, arity: u32 },
-    Builtin { arity: u32 },
+    Builtin { which: Builtin, arity: u32 },
     Struct(u32),
     Enum(u32),
 }
@@ -238,7 +252,7 @@ pub enum SymbolKind {
 pub enum Extern {
     Global(u32),
     Function { index: u32, arity: u32 },
-    Builtin { arity: u32 },
+    Builtin { which: Builtin, arity: u32 },
     Struct(u32),
     Enum(u32),
 }

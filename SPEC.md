@@ -1,6 +1,6 @@
 # JT- language specification
 
-This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.4 is current. `ROADMAP.md` lists what comes next.
+This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.5 is current. `ROADMAP.md` lists what comes next.
 
 ## Source
 
@@ -113,6 +113,21 @@ enum Name<T> { Variant(type), ... }
 
 `import "path.jtm";` is a top-level item. The path is relative to the file that contains the import. The imported file is type-checked and run once, and its functions, structs, and enums become visible. A file already on the import stack is an `import cycle`.
 
+## Standard library
+
+These names exist before any program runs. They are not values.
+
+| Call | Result |
+| --- | --- |
+| `print(value)` | Writes `value` and a newline. Returns `unit`. |
+| `len(value)` | Length of an array, or the number of characters in a string. |
+| `abs(number)` | Absolute value. The result has the same numeric type. |
+| `min(a, b)`, `max(a, b)` | The smaller or larger number. An int paired with a float promotes to float. |
+| `push(array, value)` | A new array with `value` appended. |
+| `str(value)` | The display text of any value. |
+| `int(value)` | An int from an int, a float truncated toward zero, or a decimal string. A string that is not an integer is `invalid integer`. A float outside the int range is `integer overflow`. |
+| `assert(condition)` | Returns `unit` when `condition` is true. A false condition is `assertion failed`. |
+
 ## Functions
 
 ```
@@ -124,7 +139,7 @@ Functions are top-level and visible throughout the chunk, including their own bo
 
 ## Names and failures
 
-`print` is built in. Any other missing name is an undefined variable. Functions and `print` are not assignable variables.
+`print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` are built in. Any other missing name is an undefined variable. Functions and built-ins are not assignable variables.
 
 A chunk that fails to parse, resolve, type-check, or run does not keep the bindings it introduced. Output that was already printed stays.
 
