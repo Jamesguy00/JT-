@@ -1,25 +1,33 @@
-//! `jtplus` runs and type-checks JT+ programs.
+//! `jtplus` runs a `.jtp` file, or starts a REPL when given no arguments.
 
 #![forbid(unsafe_code)]
 
 use std::env;
 use std::fs;
+use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use jtplus_diag::{render, Diagnostic};
-use jtplus_eval::{check, run, RunError, Value};
+use jtplus_eval::{Output, Session, Value};
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
-    let command = args.next();
-    let path = args.next();
-    if args.next().is_some() {
-        usage();
-        return ExitCode::from(2);
-    }
-    match (command.as_deref(), path.as_deref()) {
-        (Some("run"), Some(path)) => run_file(path),
-        (Some("check"), Some(path)) => check_file(path),
+    match args.next().as_deref() {
+        None => repl(),
+        Some("run") => {
+            let Some(path) = args.next() else {
+                usage();
+                return ExitCode::from(2);
+            };
+            if args.next().is_some() {
+                usage();
+                return ExitCode::from(2);
+            }
+            run_file(&path)
+        }
+        Some("--help") | Some("-h") => {
+            usage();
+            ExitCode::SUCCESS
+        }
         _ => {
             usage();
             ExitCode::from(2)
@@ -27,67 +35,134 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_file(path: &str) -> ExitCode {
-    let source = match read_source(path) {
-        Ok(source) => source,
-        Err(code) => return code,
-    };
-    match run(&source) {
-        Ok(outcome) => {
-            print!("{}", outcome.stdout);
-            exit_from_value(outcome.value)
-        }
-        Err(RunError::Diagnostics(diagnostics)) => {
-            emit(path, &source, &diagnostics);
-            ExitCode::from(1)
-        }
-        Err(RunError::Runtime(err)) => {
-            emit(path, &source, &[Diagnostic::error(err.span, err.message)]);
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn check_file(path: &str) -> ExitCode {
-    let source = match read_source(path) {
-        Ok(source) => source,
-        Err(code) => return code,
-    };
-    match check(&source) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(diagnostics) => {
-            emit(path, &source, &diagnostics);
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn exit_from_value(value: Value) -> ExitCode {
-    match value {
-        Value::Unit => ExitCode::SUCCESS,
-        Value::Int(code) if (0..256).contains(&code) => ExitCode::from(code as u8),
-        Value::Int(code) => {
-            eprintln!("error: `main` returned {code}, which is outside 0..=255");
-            ExitCode::from(1)
-        }
-        other => {
-            eprintln!("error: `main` returned {other}, expected int or unit");
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn read_source(path: &str) -> Result<String, ExitCode> {
-    fs::read_to_string(path).map_err(|err| {
-        eprintln!("error: could not read {path}: {err}");
-        ExitCode::from(1)
-    })
-}
-
-fn emit(path: &str, source: &str, diagnostics: &[Diagnostic]) {
-    eprint!("{}", render(path, source, diagnostics));
-}
-
 fn usage() {
-    eprintln!("usage: jtplus <run|check> <file>");
+    eprintln!("usage: jtplus run <file.jtp>");
+}
+
+fn run_file(path: &str) -> ExitCode {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("error: could not read {path}: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut session = Session::with_output(Output::Inherit);
+    match session.eval(&source) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprint!("{}", error.render(path, &source));
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn repl() -> ExitCode {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut session = Session::with_output(Output::Inherit);
+    let mut failed = false;
+    loop {
+        write!(stdout, "> ").ok();
+        let _ = stdout.flush();
+        let Some(source) = read_entry(&stdin) else {
+            break;
+        };
+        if source.trim().is_empty() {
+            continue;
+        }
+        match session.eval(&source) {
+            Ok(Value::Unit) => {}
+            Ok(value) => {
+                println!("{value}");
+            }
+            Err(error) => {
+                failed = true;
+                eprint!("{}", error.render("<repl>", &source));
+            }
+        }
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn read_entry(stdin: &io::Stdin) -> Option<String> {
+    let mut entry = String::new();
+    let mut line = String::new();
+    let mut reader = stdin.lock();
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line).ok()?;
+        if read == 0 {
+            if entry.is_empty() {
+                return None;
+            }
+            return Some(entry);
+        }
+        entry.push_str(&line);
+        if entry_complete(&entry) {
+            return Some(entry);
+        }
+    }
+}
+
+/// An entry is ready when braces, parentheses, and strings are closed.
+/// A `//` comment and the inside of a string do not count.
+fn entry_complete(source: &str) -> bool {
+    let mut chars = source.chars().peekable();
+    let mut braces = 0i32;
+    let mut parens = 0i32;
+    let mut in_string = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            match ch {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                while chars.next().is_some_and(|next| next != '\n') {}
+            }
+            '"' => in_string = true,
+            '{' => braces += 1,
+            '}' => {
+                braces -= 1;
+                if braces < 0 {
+                    return true;
+                }
+            }
+            '(' => parens += 1,
+            ')' => {
+                parens -= 1;
+                if parens < 0 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    !in_string && braces == 0 && parens == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_line_is_complete_and_an_open_brace_is_not() {
+        assert!(entry_complete("1 + 2\n"));
+        assert!(!entry_complete("fn f() {\n"));
+        assert!(entry_complete("fn f() {\n  a + b\n}\n"));
+        assert!(!entry_complete("\"hi\n"));
+        assert!(entry_complete("// {\n1\n"));
+    }
 }

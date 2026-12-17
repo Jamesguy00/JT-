@@ -3,7 +3,5 @@ name = "jtplus-syntax"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Lexer and parser for JT+"
 
 [dependencies]
-jtplus-span = { path = "../jtplus-span" }

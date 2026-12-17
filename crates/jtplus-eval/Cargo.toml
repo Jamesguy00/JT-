@@ -6,7 +6,5 @@ publish.workspace = true
 description = "Tree-walk interpreter for JT+"
 
 [dependencies]
-jtplus-diag = { path = "../jtplus-diag" }
 jtplus-resolve = { path = "../jtplus-resolve" }
-jtplus-span = { path = "../jtplus-span" }
 jtplus-syntax = { path = "../jtplus-syntax" }

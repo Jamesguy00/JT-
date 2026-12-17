@@ -1,45 +1,48 @@
 # JT+
 
-JT+ is a small programming language. This repository is the compiler: a lexer, a parser, a resolver and type checker, and a tree-walk interpreter.
+JT+ is a small programming language. Milestone 0.1 is a tree-walk interpreter with a lexer, a Pratt parser, name resolution, and evaluation. Source files use the `.jtp` extension.
 
-The core crates are separate from the `jtplus` binary so a formatter or language server can reuse the parser and resolver later. Programs are stored in arenas of `Vec`s and addressed with typed integer ids (expressions, statements, spans, and symbols), so the pipeline does not thread lifetimes through the AST.
-
-LLVM is not part of the toolchain. [`TreeWalkBackend`](crates/jtplus-eval/src/lib.rs) is the execution backend. A bytecode VM or a Cranelift backend can implement the same `Backend` trait later.
+Static type checking is not in this milestone. Name resolution already replaces names with symbol ids, which is the seam a type checker can use next.
 
 ## Layout
 
 | Crate | Role |
 | --- | --- |
-| `jtplus-span` | Byte spans and line maps |
-| `jtplus-diag` | Diagnostic rendering |
-| `jtplus-syntax` | Lexer and parser |
-| `jtplus-resolve` | Names, types, and the lowered HIR |
+| `jtplus-syntax` | Spans, lexer, arena-backed AST, parser, diagnostics |
+| `jtplus-resolve` | Lexical scopes and name resolution |
 | `jtplus-eval` | Tree-walk interpreter |
-| `jtplus-cli` | `jtplus` binary |
+| `jtplus-cli` | `jtplus` binary and REPL |
 
 ## Language
 
-```jt
-fn main() {
-  let name = "JT+";
-  print("hello, " + name);
+```jtp
+fn fib(n) {
+  if n <= 1 {
+    n
+  } else {
+    fib(n - 1) + fib(n - 2)
+  }
 }
 
-fn add(a: int, b: int) -> int {
-  return a + b;
-}
+print(fib(10));
 ```
 
-Types are `int`, `bool`, and `string`. `let` bindings are mutable. `if`, `else`, and `while` are statements. `print` writes one value and a newline. `main` takes no parameters and returns nothing or an `int` exit code in `0..=255`.
+Literals are 64-bit integers, `true`, `false`, and double-quoted strings (`\n`, `\t`, `\"`, `\\`). `//` comments run to the end of the line. `let` binds a name, assignment updates it, and `{ ... }` is a block expression. `if` and `while` control flow. A function returns its last expression, or `return expr;`. `print` writes one value and a newline.
 
 ## Commands
 
 ```bash
-cargo run -p jtplus-cli -- run examples/hello.jt
-cargo run -p jtplus-cli -- check examples/hello.jt
+cargo run -p jtplus-cli -- run examples/arithmetic.jtp
+cargo run -p jtplus-cli -- run examples/fibonacci.jtp
+cargo run -p jtplus-cli
+```
+
+With no arguments, `jtplus` starts a REPL. The prompt is `> `.
+
+## Checks
+
+```bash
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
-
-The Rust toolchain is pinned in `rust-toolchain.toml`.

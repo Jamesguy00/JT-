@@ -10,5 +10,4 @@ name = "jtplus"
 path = "src/main.rs"
 
 [dependencies]
-jtplus-diag = { path = "../jtplus-diag" }
 jtplus-eval = { path = "../jtplus-eval" }

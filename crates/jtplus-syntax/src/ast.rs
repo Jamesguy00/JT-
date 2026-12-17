@@ -1,6 +1,9 @@
-//! Arena-allocated syntax tree. Nodes are addressed by typed ids.
+//! Arena-backed syntax tree.
+//!
+//! Nodes live in `Vec`s. Edges are typed integer ids, so the tree can be
+//! walked without holding a borrow of the arena.
 
-use jtplus_span::Span;
+use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
@@ -8,28 +11,19 @@ pub struct ExprId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StmtId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FunctionId(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TypeName {
-    Int,
-    Bool,
-    String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
-    Not,
     Neg,
+    Not,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryOp {
     Add,
     Sub,
     Mul,
     Div,
+    Rem,
     Eq,
     NotEq,
     Lt,
@@ -38,56 +32,6 @@ pub enum BinaryOp {
     GtEq,
     And,
     Or,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Param {
-    pub name: String,
-    pub name_span: Span,
-    pub ty: TypeName,
-    pub ty_span: Span,
-    pub span: Span,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Function {
-    pub name: String,
-    pub name_span: Span,
-    pub params: Vec<Param>,
-    pub ret: Option<(TypeName, Span)>,
-    pub body: Vec<StmtId>,
-    pub span: Span,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Stmt {
-    pub kind: StmtKind,
-    pub span: Span,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StmtKind {
-    Let {
-        name: String,
-        name_span: Span,
-        ty: Option<(TypeName, Span)>,
-        init: ExprId,
-    },
-    Return {
-        value: Option<ExprId>,
-    },
-    If {
-        cond: ExprId,
-        then_body: Vec<StmtId>,
-        else_body: Option<Vec<StmtId>>,
-    },
-    While {
-        cond: ExprId,
-        body: Vec<StmtId>,
-    },
-    Expr {
-        expr: ExprId,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,18 +59,62 @@ pub enum ExprKind {
         callee: ExprId,
         args: Vec<ExprId>,
     },
+    If {
+        cond: ExprId,
+        then_branch: ExprId,
+        else_branch: Option<ExprId>,
+    },
+    Block {
+        stmts: Vec<StmtId>,
+        tail: Option<ExprId>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StmtKind {
+    Let {
+        name: String,
+        name_span: Span,
+        init: ExprId,
+    },
     Assign {
         name: String,
         name_span: Span,
         value: ExprId,
     },
+    While {
+        cond: ExprId,
+        body: ExprId,
+    },
+    Return {
+        value: ExprId,
+    },
+    Expr(ExprId),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<(String, Span)>,
+    pub body: ExprId,
+    pub span: Span,
+}
+
+/// One parsed chunk: top-level functions plus a statement list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ast {
     pub functions: Vec<Function>,
     pub stmts: Vec<Stmt>,
     pub exprs: Vec<Expr>,
+    pub top_stmts: Vec<StmtId>,
+    pub tail: Option<ExprId>,
 }
 
 impl Ast {
@@ -135,6 +123,8 @@ impl Ast {
             functions: Vec::new(),
             stmts: Vec::new(),
             exprs: Vec::new(),
+            top_stmts: Vec::new(),
+            tail: None,
         }
     }
 
@@ -144,6 +134,18 @@ impl Ast {
 
     pub fn stmt(&self, id: StmtId) -> &Stmt {
         &self.stmts[id.0 as usize]
+    }
+
+    pub(crate) fn push_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {
+        let id = ExprId(self.exprs.len() as u32);
+        self.exprs.push(Expr { kind, span });
+        id
+    }
+
+    pub(crate) fn push_stmt(&mut self, kind: StmtKind, span: Span) -> StmtId {
+        let id = StmtId(self.stmts.len() as u32);
+        self.stmts.push(Stmt { kind, span });
+        id
     }
 }
 

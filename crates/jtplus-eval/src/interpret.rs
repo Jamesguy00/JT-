@@ -1,340 +1,412 @@
-//! Tree-walk interpreter. Values live in per-call slots, not in the AST.
+//! Tree walk over a resolved chunk.
+//!
+//! `return` leaves the current function immediately, including when it sits
+//! inside a block that is being evaluated as a value.
 
-use std::io::Write;
+use jtplus_resolve::{Callee, ExprId, ExprKind, Hir, Place, ResolvedFunction, StmtId, StmtKind};
+use jtplus_syntax::{BinaryOp, Span, UnaryOp};
 
-use jtplus_resolve::{
-    Builtin, Callee, ExprId, FunctionId, Hir, HirExprKind, HirStmtKind, StmtId, Type,
-};
-use jtplus_span::Span;
-use jtplus_syntax::BinaryOp;
+use crate::{RuntimeError, RuntimeErrorKind, Value};
 
-const MAX_CALL_DEPTH: usize = 1024;
+/// The walker recurses on the native stack, so this stays small enough to
+/// report a structured error before the thread stack itself overflows.
+const MAX_CALL_DEPTH: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Value {
-    Int(i64),
-    Bool(bool),
-    String(String),
-    Unit,
+/// Where `print` writes. Tests capture bytes; the CLI inherits the terminal.
+#[derive(Debug)]
+pub enum Output {
+    Capture(Vec<u8>),
+    Inherit,
 }
 
-impl std::fmt::Display for Value {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Value::Int(value) => write!(formatter, "{value}"),
-            Value::Bool(value) => write!(formatter, "{value}"),
-            Value::String(value) => write!(formatter, "{value}"),
-            Value::Unit => write!(formatter, "()"),
-        }
+enum Early {
+    Return(Value),
+    Error(RuntimeError),
+}
+
+impl From<RuntimeError> for Early {
+    fn from(error: RuntimeError) -> Self {
+        Early::Error(error)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuntimeError {
-    pub span: Span,
-    pub message: String,
-}
-
-#[derive(Debug, Default)]
-pub struct TreeWalkBackend;
-
-pub(crate) fn execute(program: &Hir, stdout: &mut dyn Write) -> Result<Value, RuntimeError> {
-    let Some(main) = program.main else {
-        return Err(RuntimeError {
-            span: Span::new(0, 0),
-            message: "program has no `main` function".to_string(),
-        });
-    };
-    let mut vm = Vm {
-        program,
-        stdout,
-        frames: Vec::new(),
-    };
-    let span = program.function(main).span;
-    vm.call(main, Vec::new(), span)
+#[derive(Clone, Copy)]
+enum Which {
+    Top,
+    Func(usize),
 }
 
 struct Vm<'a> {
-    program: &'a Hir,
-    stdout: &'a mut dyn Write,
-    frames: Vec<Frame>,
+    functions: &'a [ResolvedFunction],
+    top: &'a Hir,
+    globals: &'a mut Vec<Value>,
+    output: &'a mut Output,
+    frames: Vec<Vec<Value>>,
 }
 
-struct Frame {
-    slots: Vec<Value>,
+pub(crate) fn execute(
+    functions: &[ResolvedFunction],
+    globals: &mut Vec<Value>,
+    output: &mut Output,
+    top: &Hir,
+    body: &[StmtId],
+    tail: Option<ExprId>,
+) -> Result<Value, RuntimeError> {
+    let mut vm = Vm {
+        functions,
+        top,
+        globals,
+        output,
+        frames: Vec::new(),
+    };
+    match vm.run(body, tail) {
+        Ok(value) | Err(Early::Return(value)) => Ok(value),
+        Err(Early::Error(error)) => Err(error),
+    }
 }
 
-enum Flow {
-    Next,
-    Return(Value),
-}
-
-impl<'a> Vm<'a> {
-    fn call(
-        &mut self,
-        function: FunctionId,
-        args: Vec<Value>,
-        span: Span,
-    ) -> Result<Value, RuntimeError> {
-        if self.frames.len() >= MAX_CALL_DEPTH {
-            return Err(RuntimeError {
-                span,
-                message: "call stack overflow".to_string(),
-            });
+impl Vm<'_> {
+    fn run(&mut self, body: &[StmtId], tail: Option<ExprId>) -> Result<Value, Early> {
+        for stmt in body {
+            self.exec_stmt(Which::Top, *stmt)?;
         }
-        let local_count = self.program.function(function).local_count as usize;
-        let ret = self.program.function(function).ret;
-        let body = self.program.function(function).body.clone();
-        if args.len() > local_count {
-            return Err(self.bug(span));
-        }
-        let mut slots = vec![Value::Unit; local_count];
-        for (index, arg) in args.into_iter().enumerate() {
-            slots[index] = arg;
-        }
-        self.frames.push(Frame { slots });
-        let flow = self.exec_block(&body)?;
-        self.frames.pop();
-        match flow {
-            Flow::Return(value) => Ok(value),
-            Flow::Next if ret == Type::Unit => Ok(Value::Unit),
-            Flow::Next => Err(RuntimeError {
-                span,
-                message: "function ended without returning a value".to_string(),
-            }),
+        match tail {
+            Some(expr) => self.eval(Which::Top, expr),
+            None => Ok(Value::Unit),
         }
     }
 
-    fn exec_block(&mut self, stmts: &[StmtId]) -> Result<Flow, RuntimeError> {
-        for stmt in stmts {
-            if let Flow::Return(value) = self.exec_stmt(*stmt)? {
-                return Ok(Flow::Return(value));
+    fn exec_stmt(&mut self, which: Which, id: StmtId) -> Result<(), Early> {
+        let (kind, span) = self.stmt(which, id);
+        match kind {
+            StmtKind::Let { place, init } => {
+                let value = self.eval(which, init)?;
+                self.set_place(place, value);
+            }
+            StmtKind::Assign { place, value } => {
+                let value = self.eval(which, value)?;
+                self.set_place(place, value);
+            }
+            StmtKind::While { cond, body } => loop {
+                match self.eval(which, cond)? {
+                    Value::Bool(true) => {}
+                    Value::Bool(false) => break,
+                    other => {
+                        return Err(type_error(
+                            span,
+                            format!("condition must be a bool, found {}", other.type_name()),
+                        )
+                        .into());
+                    }
+                }
+                self.eval(which, body)?;
+            },
+            StmtKind::Return { value } => {
+                let value = self.eval(which, value)?;
+                return Err(Early::Return(value));
+            }
+            StmtKind::Expr(expr) => {
+                self.eval(which, expr)?;
             }
         }
-        Ok(Flow::Next)
+        Ok(())
     }
 
-    fn exec_stmt(&mut self, id: StmtId) -> Result<Flow, RuntimeError> {
-        let stmt = self.program.stmt(id).clone();
-        match stmt.kind {
-            HirStmtKind::Let { slot, init } => {
-                let value = self.eval_expr(init)?;
-                self.set_slot(slot, value);
-                Ok(Flow::Next)
+    fn eval(&mut self, which: Which, id: ExprId) -> Result<Value, Early> {
+        let (kind, span) = self.expr(which, id);
+        match kind {
+            ExprKind::Int(value) => Ok(Value::Int(value)),
+            ExprKind::Bool(value) => Ok(Value::Bool(value)),
+            ExprKind::Str(value) => Ok(Value::Str(value)),
+            ExprKind::Place(place) => Ok(self.get_place(place)),
+            ExprKind::Unary { op, expr } => {
+                let value = self.eval(which, expr)?;
+                Ok(self.apply_unary(op, value, span)?)
             }
-            HirStmtKind::Return { value } => {
-                let value = match value {
-                    Some(expr) => self.eval_expr(expr)?,
-                    None => Value::Unit,
-                };
-                Ok(Flow::Return(value))
-            }
-            HirStmtKind::Expr { expr } => {
-                let _ = self.eval_expr(expr)?;
-                Ok(Flow::Next)
-            }
-            HirStmtKind::If {
+            ExprKind::Binary { op, lhs, rhs } => self.eval_binary(which, op, lhs, rhs, span),
+            ExprKind::Call { callee, args } => self.eval_call(which, callee, &args, span),
+            ExprKind::If {
                 cond,
-                then_body,
-                else_body,
-            } => {
-                if self.eval_bool(cond, stmt.span)? {
-                    self.exec_block(&then_body)
-                } else if let Some(else_body) = else_body {
-                    self.exec_block(&else_body)
-                } else {
-                    Ok(Flow::Next)
+                then_branch,
+                else_branch,
+            } => match self.eval(which, cond)? {
+                Value::Bool(true) => self.eval(which, then_branch),
+                Value::Bool(false) => match else_branch {
+                    Some(expr) => self.eval(which, expr),
+                    None => Ok(Value::Unit),
+                },
+                other => Err(type_error(
+                    span,
+                    format!("condition must be a bool, found {}", other.type_name()),
+                )
+                .into()),
+            },
+            ExprKind::Block { stmts, tail } => {
+                for stmt in stmts {
+                    self.exec_stmt(which, stmt)?;
                 }
-            }
-            HirStmtKind::While { cond, body } => {
-                while self.eval_bool(cond, stmt.span)? {
-                    if let Flow::Return(value) = self.exec_block(&body)? {
-                        return Ok(Flow::Return(value));
-                    }
+                match tail {
+                    Some(expr) => self.eval(which, expr),
+                    None => Ok(Value::Unit),
                 }
-                Ok(Flow::Next)
-            }
-        }
-    }
-
-    fn eval_bool(&mut self, expr: ExprId, span: Span) -> Result<bool, RuntimeError> {
-        match self.eval_expr(expr)? {
-            Value::Bool(value) => Ok(value),
-            _ => Err(self.bug(span)),
-        }
-    }
-
-    fn eval_expr(&mut self, id: ExprId) -> Result<Value, RuntimeError> {
-        let expr = self.program.expr(id).clone();
-        match expr.kind {
-            HirExprKind::Int(value) => Ok(Value::Int(value)),
-            HirExprKind::Bool(value) => Ok(Value::Bool(value)),
-            HirExprKind::Str(value) => Ok(Value::String(value)),
-            HirExprKind::Local(slot) => Ok(self.get_slot(slot)),
-            HirExprKind::Unary { op, expr } => {
-                let value = self.eval_expr(expr)?;
-                match (op, value) {
-                    (jtplus_syntax::UnaryOp::Not, Value::Bool(flag)) => Ok(Value::Bool(!flag)),
-                    (jtplus_syntax::UnaryOp::Neg, Value::Int(value)) => match value.checked_neg() {
-                        Some(value) => Ok(Value::Int(value)),
-                        None => Err(RuntimeError {
-                            span: expr_span(self.program, id),
-                            message: "negation overflowed".to_string(),
-                        }),
-                    },
-                    _ => Err(self.bug(expr_span(self.program, id))),
-                }
-            }
-            HirExprKind::Binary { op, lhs, rhs } => self.eval_binary(op, lhs, rhs, id),
-            HirExprKind::Call { callee, args } => {
-                let mut values = Vec::with_capacity(args.len());
-                for arg in &args {
-                    values.push(self.eval_expr(*arg)?);
-                }
-                match callee {
-                    Callee::Builtin(Builtin::Print) => {
-                        let Some(value) = values.pop() else {
-                            return Err(self.bug(expr.span));
-                        };
-                        if !values.is_empty() {
-                            return Err(self.bug(expr.span));
-                        }
-                        self.print_value(&value, expr.span)?;
-                        Ok(Value::Unit)
-                    }
-                    Callee::Function(function) => self.call(function, values, expr.span),
-                }
-            }
-            HirExprKind::Assign { slot, value } => {
-                let value = self.eval_expr(value)?;
-                self.set_slot(slot, value.clone());
-                Ok(value)
             }
         }
     }
 
     fn eval_binary(
         &mut self,
+        which: Which,
         op: BinaryOp,
         lhs: ExprId,
         rhs: ExprId,
-        id: ExprId,
-    ) -> Result<Value, RuntimeError> {
-        let span = expr_span(self.program, id);
-        match op {
-            BinaryOp::And => {
-                if !self.eval_bool(lhs, span)? {
-                    return Ok(Value::Bool(false));
-                }
-                Ok(Value::Bool(self.eval_bool(rhs, span)?))
-            }
-            BinaryOp::Or => {
-                if self.eval_bool(lhs, span)? {
-                    return Ok(Value::Bool(true));
-                }
-                Ok(Value::Bool(self.eval_bool(rhs, span)?))
-            }
-            _ => {
-                let left = self.eval_expr(lhs)?;
-                let right = self.eval_expr(rhs)?;
-                match (op, left, right) {
-                    (BinaryOp::Add, Value::Int(a), Value::Int(b)) => {
-                        self.arith(span, "addition", a, b, i64::checked_add)
-                    }
-                    (BinaryOp::Add, Value::String(a), Value::String(b)) => {
-                        Ok(Value::String(a + &b))
-                    }
-                    (BinaryOp::Sub, Value::Int(a), Value::Int(b)) => {
-                        self.arith(span, "subtraction", a, b, i64::checked_sub)
-                    }
-                    (BinaryOp::Mul, Value::Int(a), Value::Int(b)) => {
-                        self.arith(span, "multiplication", a, b, i64::checked_mul)
-                    }
-                    (BinaryOp::Div, Value::Int(a), Value::Int(b)) => {
-                        if b == 0 {
-                            return Err(RuntimeError {
-                                span,
-                                message: "division by zero".to_string(),
-                            });
-                        }
-                        self.arith(span, "division", a, b, i64::checked_div)
-                    }
-                    (BinaryOp::Eq, left, right) => Ok(Value::Bool(values_equal(&left, &right))),
-                    (BinaryOp::NotEq, left, right) => Ok(Value::Bool(!values_equal(&left, &right))),
-                    (BinaryOp::Lt, Value::Int(a), Value::Int(b)) => Ok(Value::Bool(a < b)),
-                    (BinaryOp::LtEq, Value::Int(a), Value::Int(b)) => Ok(Value::Bool(a <= b)),
-                    (BinaryOp::Gt, Value::Int(a), Value::Int(b)) => Ok(Value::Bool(a > b)),
-                    (BinaryOp::GtEq, Value::Int(a), Value::Int(b)) => Ok(Value::Bool(a >= b)),
-                    _ => Err(self.bug(span)),
-                }
-            }
-        }
-    }
-
-    fn arith(
-        &self,
         span: Span,
-        name: &str,
-        left: i64,
-        right: i64,
-        op: fn(i64, i64) -> Option<i64>,
-    ) -> Result<Value, RuntimeError> {
-        match op(left, right) {
-            Some(value) => Ok(Value::Int(value)),
-            None => Err(RuntimeError {
+    ) -> Result<Value, Early> {
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            return self.eval_logic(which, op, lhs, rhs, span);
+        }
+        let left = self.eval(which, lhs)?;
+        let right = self.eval(which, rhs)?;
+        Ok(self.apply_binary(op, &left, &right, span)?)
+    }
+
+    fn eval_logic(
+        &mut self,
+        which: Which,
+        op: BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let left = expect_bool(self.eval(which, lhs)?, span)?;
+        let done = matches!((op, left), (BinaryOp::And, false) | (BinaryOp::Or, true));
+        if done {
+            return Ok(Value::Bool(left));
+        }
+        let right = expect_bool(self.eval(which, rhs)?, span)?;
+        Ok(Value::Bool(right))
+    }
+
+    fn eval_call(
+        &mut self,
+        which: Which,
+        callee: Callee,
+        args: &[ExprId],
+        span: Span,
+    ) -> Result<Value, Early> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(which, *arg)?);
+        }
+        match callee {
+            Callee::Builtin => {
+                let value = values.first().cloned().unwrap_or(Value::Unit);
+                self.print_value(&value);
+                Ok(Value::Unit)
+            }
+            Callee::Function(index) => self.call(index as usize, values, span),
+        }
+    }
+
+    fn call(&mut self, index: usize, args: Vec<Value>, span: Span) -> Result<Value, Early> {
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(RuntimeError {
                 span,
-                message: format!("{name} overflowed"),
-            }),
+                kind: RuntimeErrorKind::CallStackOverflow,
+            }
+            .into());
+        }
+        let local_count = self.functions[index].local_count as usize;
+        let body = self.functions[index].body;
+        let mut locals = vec![Value::Unit; local_count];
+        for (slot, arg) in args.into_iter().enumerate() {
+            if let Some(local) = locals.get_mut(slot) {
+                *local = arg;
+            }
+        }
+        self.frames.push(locals);
+        let result = self.eval(Which::Func(index), body);
+        self.frames.pop();
+        match result {
+            Err(Early::Return(value)) => Ok(value),
+            other => other,
         }
     }
 
-    fn print_value(&mut self, value: &Value, span: Span) -> Result<(), RuntimeError> {
-        let wrote = match value {
-            Value::Int(value) => writeln!(self.stdout, "{value}"),
-            Value::Bool(value) => writeln!(self.stdout, "{value}"),
-            Value::String(value) => writeln!(self.stdout, "{value}"),
-            Value::Unit => writeln!(self.stdout, "()"),
+    fn apply_unary(&self, op: UnaryOp, value: Value, span: Span) -> Result<Value, RuntimeError> {
+        match (op, value) {
+            (UnaryOp::Neg, Value::Int(value)) => value
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or_else(|| overflow(span)),
+            (UnaryOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
+            (UnaryOp::Neg, other) => Err(type_error(
+                span,
+                format!(
+                    "unary minus expects an integer, found {}",
+                    other.type_name()
+                ),
+            )),
+            (UnaryOp::Not, other) => Err(type_error(
+                span,
+                format!("`!` expects a bool, found {}", other.type_name()),
+            )),
+        }
+    }
+
+    fn apply_binary(
+        &self,
+        op: BinaryOp,
+        left: &Value,
+        right: &Value,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        match (op, left, right) {
+            (BinaryOp::Add, Value::Int(left), Value::Int(right)) => left
+                .checked_add(*right)
+                .map(Value::Int)
+                .ok_or_else(|| overflow(span)),
+            (BinaryOp::Sub, Value::Int(left), Value::Int(right)) => left
+                .checked_sub(*right)
+                .map(Value::Int)
+                .ok_or_else(|| overflow(span)),
+            (BinaryOp::Mul, Value::Int(left), Value::Int(right)) => left
+                .checked_mul(*right)
+                .map(Value::Int)
+                .ok_or_else(|| overflow(span)),
+            (BinaryOp::Div, Value::Int(left), Value::Int(right)) => {
+                if *right == 0 {
+                    return Err(RuntimeError {
+                        span,
+                        kind: RuntimeErrorKind::DivisionByZero,
+                    });
+                }
+                left.checked_div(*right)
+                    .map(Value::Int)
+                    .ok_or_else(|| overflow(span))
+            }
+            (BinaryOp::Rem, Value::Int(left), Value::Int(right)) => {
+                if *right == 0 {
+                    return Err(RuntimeError {
+                        span,
+                        kind: RuntimeErrorKind::RemainderByZero,
+                    });
+                }
+                left.checked_rem(*right)
+                    .map(Value::Int)
+                    .ok_or_else(|| overflow(span))
+            }
+            (BinaryOp::Add, Value::Str(left), Value::Str(right)) => {
+                Ok(Value::Str(format!("{left}{right}")))
+            }
+            (
+                BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq,
+                Value::Int(left),
+                Value::Int(right),
+            ) => Ok(Value::Bool(compare(op, *left, *right))),
+            (BinaryOp::Eq, left, right) if same_type(left, right) => Ok(Value::Bool(left == right)),
+            (BinaryOp::NotEq, left, right) if same_type(left, right) => {
+                Ok(Value::Bool(left != right))
+            }
+            _ => Err(type_error(span, binary_detail(op, left, right))),
+        }
+    }
+
+    fn print_value(&mut self, value: &Value) {
+        let text = format!("{value}\n");
+        match self.output {
+            Output::Capture(buffer) => buffer.extend_from_slice(text.as_bytes()),
+            Output::Inherit => {
+                print!("{text}");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+        }
+    }
+
+    fn get_place(&self, place: Place) -> Value {
+        match place {
+            Place::Global(slot) => self.globals[slot as usize].clone(),
+            Place::Local(slot) => self.frames.last().expect("local slot")[slot as usize].clone(),
+        }
+    }
+
+    fn set_place(&mut self, place: Place, value: Value) {
+        match place {
+            Place::Global(slot) => self.globals[slot as usize] = value,
+            Place::Local(slot) => {
+                self.frames.last_mut().expect("local slot")[slot as usize] = value;
+            }
+        }
+    }
+
+    fn expr(&self, which: Which, id: ExprId) -> (ExprKind, Span) {
+        let expr = match which {
+            Which::Top => self.top.expr(id),
+            Which::Func(index) => self.functions[index].hir.expr(id),
         };
-        wrote.map_err(|err| RuntimeError {
-            span,
-            message: format!("failed to write stdout: {err}"),
-        })
+        (expr.kind.clone(), expr.span)
     }
 
-    fn get_slot(&self, slot: u32) -> Value {
-        self.frames
-            .last()
-            .expect("call frame")
-            .slots
-            .get(slot as usize)
-            .cloned()
-            .expect("local slot")
-    }
-
-    fn set_slot(&mut self, slot: u32, value: Value) {
-        let slots = &mut self.frames.last_mut().expect("call frame").slots;
-        let slot = slots.get_mut(slot as usize).expect("local slot");
-        *slot = value;
-    }
-
-    fn bug(&self, span: Span) -> RuntimeError {
-        RuntimeError {
-            span,
-            message: "internal error: value has the wrong type".to_string(),
-        }
+    fn stmt(&self, which: Which, id: StmtId) -> (StmtKind, Span) {
+        let stmt = match which {
+            Which::Top => self.top.stmt(id),
+            Which::Func(index) => self.functions[index].hir.stmt(id),
+        };
+        (stmt.kind.clone(), stmt.span)
     }
 }
 
-fn expr_span(program: &Hir, id: ExprId) -> Span {
-    program.expr(id).span
+fn same_type(left: &Value, right: &Value) -> bool {
+    std::mem::discriminant(left) == std::mem::discriminant(right)
 }
 
-fn values_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Int(left), Value::Int(right)) => left == right,
-        (Value::Bool(left), Value::Bool(right)) => left == right,
-        (Value::String(left), Value::String(right)) => left == right,
-        (Value::Unit, Value::Unit) => true,
+fn compare(op: BinaryOp, left: i64, right: i64) -> bool {
+    match op {
+        BinaryOp::Lt => left < right,
+        BinaryOp::LtEq => left <= right,
+        BinaryOp::Gt => left > right,
+        BinaryOp::GtEq => left >= right,
         _ => false,
     }
+}
+
+fn expect_bool(value: Value, span: Span) -> Result<bool, RuntimeError> {
+    match value {
+        Value::Bool(value) => Ok(value),
+        other => Err(type_error(
+            span,
+            format!("condition must be a bool, found {}", other.type_name()),
+        )),
+    }
+}
+
+fn type_error(span: Span, detail: impl Into<String>) -> RuntimeError {
+    RuntimeError {
+        span,
+        kind: RuntimeErrorKind::TypeError(format!("type error: {}", detail.into())),
+    }
+}
+
+fn overflow(span: Span) -> RuntimeError {
+    RuntimeError {
+        span,
+        kind: RuntimeErrorKind::Overflow,
+    }
+}
+
+fn binary_detail(op: BinaryOp, left: &Value, right: &Value) -> String {
+    let action = match op {
+        BinaryOp::Add => "add",
+        BinaryOp::Sub => "subtract",
+        BinaryOp::Mul => "multiply",
+        BinaryOp::Div => "divide",
+        BinaryOp::Rem => "take the remainder of",
+        BinaryOp::Eq | BinaryOp::NotEq => "compare",
+        BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => "order",
+        BinaryOp::And | BinaryOp::Or => "combine",
+    };
+    format!(
+        "cannot {action} {} and {}",
+        left.type_name(),
+        right.type_name()
+    )
 }

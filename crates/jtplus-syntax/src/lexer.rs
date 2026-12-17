@@ -1,264 +1,179 @@
-//! Scanner from source bytes to tokens.
+//! A byte-oriented lexer.
 
-use jtplus_span::Span;
-
+use crate::span::Span;
 use crate::token::{SyntaxError, Token, TokenKind};
 
 pub fn lex(source: &str) -> Result<Vec<Token>, SyntaxError> {
-    let mut lexer = Lexer {
-        source,
-        bytes: source.as_bytes(),
-        pos: 0,
-    };
+    let bytes = source.as_bytes();
+    let mut index = 0;
     let mut tokens = Vec::new();
-    loop {
-        let token = lexer.next_token()?;
-        let is_eof = matches!(token.kind, TokenKind::Eof);
-        tokens.push(token);
-        if is_eof {
-            break;
+    while index < bytes.len() {
+        let start = index;
+        let byte = bytes[index];
+        match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => index += 1,
+            b'/' if index + 1 < bytes.len() && bytes[index + 1] == b'/' => {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'(' => push(&mut tokens, TokenKind::LParen, &mut index),
+            b')' => push(&mut tokens, TokenKind::RParen, &mut index),
+            b'{' => push(&mut tokens, TokenKind::LBrace, &mut index),
+            b'}' => push(&mut tokens, TokenKind::RBrace, &mut index),
+            b',' => push(&mut tokens, TokenKind::Comma, &mut index),
+            b';' => push(&mut tokens, TokenKind::Semicolon, &mut index),
+            b'+' => push(&mut tokens, TokenKind::Plus, &mut index),
+            b'*' => push(&mut tokens, TokenKind::Star, &mut index),
+            b'%' => push(&mut tokens, TokenKind::Percent, &mut index),
+            b'-' => push(&mut tokens, TokenKind::Minus, &mut index),
+            b'/' => push(&mut tokens, TokenKind::Slash, &mut index),
+            b'=' if peek(bytes, index + 1) == Some(b'=') => {
+                tokens.push(token(TokenKind::EqEq, start, index + 2));
+                index += 2;
+            }
+            b'=' => push(&mut tokens, TokenKind::Eq, &mut index),
+            b'!' if peek(bytes, index + 1) == Some(b'=') => {
+                tokens.push(token(TokenKind::NotEq, start, index + 2));
+                index += 2;
+            }
+            b'!' => push(&mut tokens, TokenKind::Bang, &mut index),
+            b'<' if peek(bytes, index + 1) == Some(b'=') => {
+                tokens.push(token(TokenKind::LtEq, start, index + 2));
+                index += 2;
+            }
+            b'<' => push(&mut tokens, TokenKind::Lt, &mut index),
+            b'>' if peek(bytes, index + 1) == Some(b'=') => {
+                tokens.push(token(TokenKind::GtEq, start, index + 2));
+                index += 2;
+            }
+            b'>' => push(&mut tokens, TokenKind::Gt, &mut index),
+            b'&' if peek(bytes, index + 1) == Some(b'&') => {
+                tokens.push(token(TokenKind::AndAnd, start, index + 2));
+                index += 2;
+            }
+            b'|' if peek(bytes, index + 1) == Some(b'|') => {
+                tokens.push(token(TokenKind::OrOr, start, index + 2));
+                index += 2;
+            }
+            b'"' => tokens.push(lex_string(source, &mut index)?),
+            b'0'..=b'9' => tokens.push(lex_int(source, &mut index)?),
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => tokens.push(lex_ident(source, &mut index)),
+            _ => {
+                return Err(SyntaxError::new(
+                    Span::new(start as u32, (start + 1) as u32),
+                    format!("unexpected character '{}'", byte as char),
+                ));
+            }
         }
     }
+    tokens.push(token(TokenKind::Eof, source.len(), source.len()));
     Ok(tokens)
 }
 
-struct Lexer<'a> {
-    source: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
+fn push(tokens: &mut Vec<Token>, kind: TokenKind, index: &mut usize) {
+    let start = *index;
+    *index += 1;
+    tokens.push(token(kind, start, *index));
 }
 
-impl<'a> Lexer<'a> {
-    fn next_token(&mut self) -> Result<Token, SyntaxError> {
-        self.skip_trivia()?;
-        let start = self.pos;
-        let Some(byte) = self.bytes.get(self.pos).copied() else {
-            return Ok(self.token(TokenKind::Eof, start));
-        };
-        if byte.is_ascii_alphabetic() || byte == b'_' {
-            return Ok(self.ident(start));
-        }
-        if byte.is_ascii_digit() {
-            return self.number(start);
-        }
-        if byte == b'"' {
-            return self.string(start);
-        }
-        self.pos += 1;
-        let kind = match byte {
-            b'(' => TokenKind::LParen,
-            b')' => TokenKind::RParen,
-            b'{' => TokenKind::LBrace,
-            b'}' => TokenKind::RBrace,
-            b',' => TokenKind::Comma,
-            b':' => TokenKind::Colon,
-            b';' => TokenKind::Semicolon,
-            b'+' => TokenKind::Plus,
-            b'*' => TokenKind::Star,
-            b'-' => {
-                if self.consume(b'>') {
-                    TokenKind::Arrow
-                } else {
-                    TokenKind::Minus
-                }
-            }
-            b'/' => TokenKind::Slash,
-            b'!' => {
-                if self.consume(b'=') {
-                    TokenKind::NotEq
-                } else {
-                    TokenKind::Not
-                }
-            }
-            b'=' => {
-                if self.consume(b'=') {
-                    TokenKind::EqEq
-                } else {
-                    TokenKind::Eq
-                }
-            }
-            b'<' => {
-                if self.consume(b'=') {
-                    TokenKind::LtEq
-                } else {
-                    TokenKind::Lt
-                }
-            }
-            b'>' => {
-                if self.consume(b'=') {
-                    TokenKind::GtEq
-                } else {
-                    TokenKind::Gt
-                }
-            }
-            b'&' => {
-                if self.consume(b'&') {
-                    TokenKind::AndAnd
-                } else {
-                    return Err(self.bad(start, "expected `&&`"));
-                }
-            }
-            b'|' => {
-                if self.consume(b'|') {
-                    TokenKind::OrOr
-                } else {
-                    return Err(self.bad(start, "expected `||`"));
-                }
-            }
-            _ => {
-                return Err(self.bad(start, format!("unexpected character `{}`", byte as char)));
-            }
-        };
-        Ok(self.token(kind, start))
+fn token(kind: TokenKind, start: usize, end: usize) -> Token {
+    Token {
+        kind,
+        span: Span::new(start as u32, end as u32),
     }
+}
 
-    fn ident(&mut self, start: usize) -> Token {
-        self.pos += 1;
-        while self
-            .bytes
-            .get(self.pos)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-        {
-            self.pos += 1;
-        }
-        let text = &self.source[start..self.pos];
-        let kind = match text {
-            "fn" => TokenKind::Fn,
-            "let" => TokenKind::Let,
-            "return" => TokenKind::Return,
-            "if" => TokenKind::If,
-            "else" => TokenKind::Else,
-            "while" => TokenKind::While,
-            "true" => TokenKind::True,
-            "false" => TokenKind::False,
-            "int" => TokenKind::IntType,
-            "bool" => TokenKind::BoolType,
-            "string" => TokenKind::StringType,
-            _ => TokenKind::Ident(text.to_string()),
-        };
-        self.token(kind, start)
-    }
+fn peek(bytes: &[u8], index: usize) -> Option<u8> {
+    bytes.get(index).copied()
+}
 
-    fn number(&mut self, start: usize) -> Result<Token, SyntaxError> {
-        self.pos += 1;
-        while self
-            .bytes
-            .get(self.pos)
-            .is_some_and(|byte| byte.is_ascii_digit())
-        {
-            self.pos += 1;
-        }
-        let text = &self.source[start..self.pos];
-        match text.parse::<i64>() {
-            Ok(value) => Ok(self.token(TokenKind::IntLit(value), start)),
-            Err(_) => Err(SyntaxError {
-                span: self.span(start),
-                message: format!("integer literal `{text}` does not fit in int"),
-            }),
+fn lex_ident(source: &str, index: &mut usize) -> Token {
+    let start = *index;
+    let bytes = source.as_bytes();
+    *index += 1;
+    while let Some(byte) = peek(bytes, *index) {
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            *index += 1;
+        } else {
+            break;
         }
     }
+    let text = &source[start..*index];
+    let kind = TokenKind::keyword(text).unwrap_or_else(|| TokenKind::Ident(text.to_string()));
+    token(kind, start, *index)
+}
 
-    fn string(&mut self, start: usize) -> Result<Token, SyntaxError> {
-        self.pos += 1;
-        let mut value = String::new();
-        while let Some(byte) = self.bytes.get(self.pos).copied() {
-            if byte == b'"' {
-                self.pos += 1;
-                return Ok(self.token(TokenKind::StrLit(value), start));
+fn lex_int(source: &str, index: &mut usize) -> Result<Token, SyntaxError> {
+    let start = *index;
+    let bytes = source.as_bytes();
+    while matches!(peek(bytes, *index), Some(b'0'..=b'9')) {
+        *index += 1;
+    }
+    let text = &source[start..*index];
+    match text.parse::<i64>() {
+        Ok(value) => Ok(token(TokenKind::Int(value), start, *index)),
+        Err(_) => Err(SyntaxError::new(
+            Span::new(start as u32, *index as u32),
+            format!("integer `{text}` does not fit in i64"),
+        )),
+    }
+}
+
+fn lex_string(source: &str, index: &mut usize) -> Result<Token, SyntaxError> {
+    let start = *index;
+    let bytes = source.as_bytes();
+    *index += 1;
+    let mut value = String::new();
+    while *index < bytes.len() {
+        let byte = bytes[*index];
+        match byte {
+            b'"' => {
+                *index += 1;
+                return Ok(token(TokenKind::Str(value), start, *index));
             }
-            if byte == b'\n' || byte == b'\r' {
-                return Err(self.bad(start, "unterminated string"));
+            b'\n' => {
+                return Err(SyntaxError::new(
+                    Span::new(start as u32, *index as u32),
+                    "unterminated string",
+                ));
             }
-            if byte == b'\\' {
-                let escape = self.pos;
-                self.pos += 1;
-                let Some(escaped) = self.bytes.get(self.pos).copied() else {
-                    return Err(self.bad(start, "unterminated string"));
+            b'\\' => {
+                let escape_at = *index;
+                *index += 1;
+                let Some(escaped) = peek(bytes, *index) else {
+                    return Err(SyntaxError::new(
+                        Span::new(start as u32, *index as u32),
+                        "unterminated string",
+                    ));
                 };
-                self.pos += 1;
-                let ch = match escaped {
+                let decoded = match escaped {
                     b'n' => '\n',
                     b't' => '\t',
-                    b'r' => '\r',
                     b'\\' => '\\',
                     b'"' => '"',
-                    _ => {
-                        return Err(SyntaxError {
-                            span: self.span(escape),
-                            message: format!("unknown string escape `\\{}`", escaped as char),
-                        });
+                    other => {
+                        return Err(SyntaxError::new(
+                            Span::new(escape_at as u32, (*index + 1) as u32),
+                            format!("unknown string escape '\\{}'", other as char),
+                        ));
                     }
                 };
+                value.push(decoded);
+                *index += 1;
+            }
+            _ => {
+                let ch = source[*index..].chars().next().unwrap();
                 value.push(ch);
-                continue;
-            }
-            let ch = self.source[self.pos..]
-                .chars()
-                .next()
-                .expect("byte starts a char");
-            value.push(ch);
-            self.pos += ch.len_utf8();
-        }
-        Err(self.bad(start, "unterminated string"))
-    }
-
-    fn skip_trivia(&mut self) -> Result<(), SyntaxError> {
-        loop {
-            match self.bytes.get(self.pos).copied() {
-                Some(byte) if byte.is_ascii_whitespace() => self.pos += 1,
-                Some(b'/') if self.bytes.get(self.pos + 1) == Some(&b'/') => {
-                    self.pos += 2;
-                    while self.bytes.get(self.pos).is_some_and(|byte| *byte != b'\n') {
-                        self.pos += 1;
-                    }
-                }
-                Some(b'/') if self.bytes.get(self.pos + 1) == Some(&b'*') => {
-                    let start = self.pos;
-                    self.pos += 2;
-                    let mut closed = false;
-                    while self.pos + 1 < self.bytes.len() {
-                        if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
-                            self.pos += 2;
-                            closed = true;
-                            break;
-                        }
-                        self.pos += 1;
-                    }
-                    if !closed {
-                        return Err(self.bad(start, "unterminated block comment"));
-                    }
-                }
-                _ => return Ok(()),
+                *index += ch.len_utf8();
             }
         }
     }
-
-    fn consume(&mut self, expected: u8) -> bool {
-        if self.bytes.get(self.pos) == Some(&expected) {
-            self.pos += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn token(&self, kind: TokenKind, start: usize) -> Token {
-        Token {
-            kind,
-            span: self.span(start),
-        }
-    }
-
-    fn span(&self, start: usize) -> Span {
-        Span::new(start as u32, self.pos as u32)
-    }
-
-    fn bad(&self, start: usize, message: impl Into<String>) -> SyntaxError {
-        SyntaxError {
-            span: self.span(start),
-            message: message.into(),
-        }
-    }
+    Err(SyntaxError::new(
+        Span::new(start as u32, *index as u32),
+        "unterminated string",
+    ))
 }
 
 #[cfg(test)]
@@ -266,38 +181,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lexes_a_function() {
-        let tokens = lex("fn main() { let n = 1; }").expect("lex");
-        let kinds: Vec<_> = tokens.into_iter().map(|token| token.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                TokenKind::Fn,
-                TokenKind::Ident("main".to_string()),
-                TokenKind::LParen,
-                TokenKind::RParen,
-                TokenKind::LBrace,
-                TokenKind::Let,
-                TokenKind::Ident("n".to_string()),
-                TokenKind::Eq,
-                TokenKind::IntLit(1),
-                TokenKind::Semicolon,
-                TokenKind::RBrace,
-                TokenKind::Eof,
-            ]
-        );
+    fn lexes_a_function_and_operators() {
+        let tokens = lex("fn add(a, b) { a + b * 2 }").unwrap();
+        assert!(matches!(tokens[0].kind, TokenKind::Fn));
+        assert!(matches!(tokens[1].kind, TokenKind::Ident(ref name) if name == "add"));
+        assert!(tokens.iter().any(|token| token.kind == TokenKind::Star));
+        assert!(matches!(tokens.last().unwrap().kind, TokenKind::Eof));
     }
 
     #[test]
-    fn string_escapes_and_comments() {
-        let tokens = lex("// hi\n\"a\\n\" /* x */ +").expect("lex");
-        assert!(matches!(tokens[0].kind, TokenKind::StrLit(ref value) if value == "a\n"));
-        assert!(matches!(tokens[1].kind, TokenKind::Plus));
+    fn lexes_string_escapes_and_skips_comments() {
+        let tokens = lex("// note\n\"hi\\n\\t\\\"\\\\\"").unwrap();
+        match &tokens[0].kind {
+            TokenKind::Str(value) => assert_eq!(value, "hi\n\t\"\\"),
+            other => panic!("expected string, got {other:?}"),
+        }
     }
 
     #[test]
     fn rejects_an_unterminated_string() {
-        let error = lex("\"abc").expect_err("unterminated");
-        assert!(error.message.contains("unterminated string"));
+        let error = lex("\"oops").unwrap_err();
+        assert_eq!(error.message, "unterminated string");
     }
 }

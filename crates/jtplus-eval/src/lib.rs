@@ -1,155 +1,339 @@
-//! Pipeline driver and the tree-walk execution backend.
+//! Tree-walk interpreter for JT+.
 //!
-//! [`Backend`] is the seam for a future bytecode VM or Cranelift backend.
-//! Neither of those is implemented, and the default toolchain does not
-//! install LLVM.
+//! A [`Session`] keeps globals and functions between chunks, which is what
+//! the REPL needs. Each chunk is parsed, name-resolved, and then executed.
+//! A failed chunk does not keep the bindings it introduced.
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
+
+use jtplus_resolve::{builtin_seed, resolve, Extern, ResolveSeed, ResolvedChunk};
+use jtplus_syntax::{parse, render, Diagnostic, Span};
+
 mod interpret;
 
-use std::io::Write;
+pub use interpret::Output;
 
-pub use interpret::{RuntimeError, TreeWalkBackend, Value};
-pub use jtplus_resolve::Hir;
-
-use jtplus_diag::Diagnostic;
-use jtplus_resolve::resolve;
-use jtplus_span::Span;
-use jtplus_syntax::{parse, SyntaxError};
-
-/// Executes a resolved program.
-///
-/// [`TreeWalkBackend`] walks the HIR in the interpreter. A bytecode VM or a
-/// Cranelift backend can implement the same trait without changing the
-/// front end.
-pub trait Backend {
-    fn execute(&mut self, program: &Hir, stdout: &mut dyn Write) -> Result<Value, RuntimeError>;
+/// A runtime value. Milestone 0.1 is dynamically typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    Unit,
 }
 
-impl Backend for TreeWalkBackend {
-    fn execute(&mut self, program: &Hir, stdout: &mut dyn Write) -> Result<Value, RuntimeError> {
-        interpret::execute(program, stdout)
+impl Value {
+    fn type_name(&self) -> &'static str {
+        match self {
+            Value::Int(_) => "int",
+            Value::Bool(_) => "bool",
+            Value::Str(_) => "string",
+            Value::Unit => "unit",
+        }
+    }
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Int(value) => write!(formatter, "{value}"),
+            Value::Bool(value) => write!(formatter, "{value}"),
+            Value::Str(value) => write!(formatter, "{value}"),
+            Value::Unit => write!(formatter, "()"),
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Outcome {
-    pub value: Value,
-    pub stdout: String,
+pub struct RuntimeError {
+    pub span: Span,
+    pub kind: RuntimeErrorKind,
 }
 
-#[derive(Debug)]
-pub enum RunError {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeErrorKind {
+    DivisionByZero,
+    RemainderByZero,
+    Overflow,
+    TypeError(String),
+    CallStackOverflow,
+}
+
+impl RuntimeError {
+    pub fn message(&self) -> String {
+        match &self.kind {
+            RuntimeErrorKind::DivisionByZero => "division by zero".to_string(),
+            RuntimeErrorKind::RemainderByZero => "remainder by zero".to_string(),
+            RuntimeErrorKind::Overflow => "integer overflow".to_string(),
+            RuntimeErrorKind::TypeError(message) => message.clone(),
+            RuntimeErrorKind::CallStackOverflow => "call stack overflow".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalError {
     Diagnostics(Vec<Diagnostic>),
     Runtime(RuntimeError),
 }
 
-pub fn check(source: &str) -> Result<(), Vec<Diagnostic>> {
-    let _program = compile(source)?;
-    Ok(())
-}
-
-pub fn run(source: &str) -> Result<Outcome, RunError> {
-    let program = compile(source).map_err(RunError::Diagnostics)?;
-    if program.main.is_none() {
-        return Err(RunError::Diagnostics(vec![Diagnostic::error(
-            Span::new(0, 0),
-            "program has no `main` function",
-        )]));
+impl EvalError {
+    pub fn render(&self, filename: &str, source: &str) -> String {
+        match self {
+            EvalError::Diagnostics(diagnostics) => render(filename, source, diagnostics),
+            EvalError::Runtime(error) => render(
+                filename,
+                source,
+                &[Diagnostic::error(error.span, error.message())],
+            ),
+        }
     }
-    let mut backend = TreeWalkBackend;
-    let mut stdout = Vec::new();
-    let value = backend
-        .execute(&program, &mut stdout)
-        .map_err(RunError::Runtime)?;
-    let stdout = String::from_utf8(stdout)
-        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
-    Ok(Outcome { value, stdout })
 }
 
-fn compile(source: &str) -> Result<Hir, Vec<Diagnostic>> {
-    let ast = parse(source).map_err(|err| vec![syntax_diagnostic(err)])?;
-    resolve(&ast)
+/// Bindings and function bodies that survive from one chunk to the next.
+#[derive(Debug)]
+pub struct Session {
+    names: HashMap<String, Extern>,
+    globals: Vec<Value>,
+    functions: Vec<jtplus_resolve::ResolvedFunction>,
+    output: Output,
 }
 
-fn syntax_diagnostic(err: SyntaxError) -> Diagnostic {
-    Diagnostic::error(err.span, err.message)
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self::with_output(Output::Capture(Vec::new()))
+    }
+
+    pub fn with_output(output: Output) -> Self {
+        let seed = builtin_seed();
+        let mut names = HashMap::new();
+        for (name, binding) in seed.bindings {
+            names.insert(name, binding);
+        }
+        Self {
+            names,
+            globals: Vec::new(),
+            functions: Vec::new(),
+            output,
+        }
+    }
+
+    pub fn output(&self) -> String {
+        match &self.output {
+            Output::Capture(buffer) => String::from_utf8_lossy(buffer).into_owned(),
+            Output::Inherit => String::new(),
+        }
+    }
+
+    pub fn eval(&mut self, source: &str) -> Result<Value, EvalError> {
+        let ast = parse(source).map_err(|error| {
+            EvalError::Diagnostics(vec![Diagnostic::error(error.span, error.message)])
+        })?;
+        let seed = ResolveSeed {
+            bindings: self
+                .names
+                .iter()
+                .map(|(name, binding)| (name.clone(), *binding))
+                .collect(),
+            global_count: self.globals.len() as u32,
+            function_count: self.functions.len() as u32,
+        };
+        let chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
+        self.execute(chunk)
+    }
+
+    fn execute(&mut self, chunk: ResolvedChunk) -> Result<Value, EvalError> {
+        let saved_names = self.names.clone();
+        let saved_functions = self.functions.len();
+        let saved_globals = self.globals.len();
+        for (name, binding) in chunk.new_bindings {
+            self.names.insert(name, binding);
+        }
+        self.functions.extend(chunk.functions);
+        self.globals
+            .resize(chunk.global_count as usize, Value::Unit);
+        let result = interpret::execute(
+            &self.functions,
+            &mut self.globals,
+            &mut self.output,
+            &chunk.top,
+            &chunk.body,
+            chunk.tail,
+        );
+        if result.is_err() {
+            self.names = saved_names;
+            self.functions.truncate(saved_functions);
+            self.globals.truncate(saved_globals);
+        }
+        result.map_err(EvalError::Runtime)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
 
-    fn run_ok(source: &str) -> Outcome {
-        run(source).unwrap_or_else(|err| panic!("run failed: {err:?}"))
+    fn run(source: &str) -> Result<(Value, String), EvalError> {
+        let mut session = Session::new();
+        let value = session.eval(source)?;
+        Ok((value, session.output()))
+    }
+
+    fn value(source: &str) -> Value {
+        run(source).unwrap().0
     }
 
     #[test]
-    fn hello_example() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.jt");
-        let source = std::fs::read_to_string(path).expect("example");
-        let outcome = run_ok(&source);
-        assert_eq!(outcome.stdout, "hello, JT+\n42\n");
-        assert_eq!(outcome.value, Value::Unit);
+    fn evaluates_precedence_arithmetic_and_logic() {
+        assert_eq!(value("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(value("(1 + 2) * 3"), Value::Int(9));
+        assert_eq!(value("1 + 2 * 3 - 4"), Value::Int(3));
+        assert_eq!(value("10 % 3"), Value::Int(1));
+        assert_eq!(value("-5 + 2"), Value::Int(-3));
+        assert_eq!(value("1 - -2"), Value::Int(3));
+        assert_eq!(value("!false"), Value::Bool(true));
+        assert_eq!(value("1 + 2 == 3"), Value::Bool(true));
+        assert_eq!(value("1 < 2 == true"), Value::Bool(true));
+        assert_eq!(value("true || false && false"), Value::Bool(true));
+        assert_eq!(value("!false && false"), Value::Bool(false));
+        assert_eq!(value("1 + // comment\n2"), Value::Int(3));
     }
 
     #[test]
-    fn arithmetic_if_while_and_calls() {
-        let source = r#"
-            fn main() {
-              let i = 0;
-              let sum = 0;
-              while i < 4 {
-                if i != 1 {
-                  sum = sum + i;
-                }
-                i = i + 1;
-              }
-              print(sum);
-              print(fact(5));
+    fn prints_and_concatenates_strings() {
+        let (result, output) = run("print(\"hi\\nthere\"); print(true); print(1 + 2);").unwrap();
+        assert_eq!(result, Value::Unit);
+        assert_eq!(output, "hi\nthere\ntrue\n3\n");
+        assert_eq!(value("\"a\" + \"b\""), Value::Str("ab".to_string()));
+    }
+
+    #[test]
+    fn scopes_shadowing_and_assignment() {
+        assert_eq!(
+            value("let x = 1; let y = { let x = 5; x + 1 }; y * x"),
+            Value::Int(6)
+        );
+        assert_eq!(
+            value("let n = 0; while n < 4 { n = n + 1; } n"),
+            Value::Int(4)
+        );
+        let (result, output) =
+            run("let hit = 0; false && { hit = 1; false }; print(hit);").unwrap();
+        assert_eq!(result, Value::Unit);
+        assert_eq!(output, "0\n");
+        assert_eq!(
+            value("let hit = 0; true && { hit = 1; true }; hit"),
+            Value::Int(1)
+        );
+    }
+
+    #[test]
+    fn recurses_and_returns_the_last_expression() {
+        let source = "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(10)";
+        assert_eq!(value(source), Value::Int(55));
+        assert_eq!(value("fn early() { return 7; 1 } early()"), Value::Int(7));
+        assert_eq!(
+            value("fn nested() { let x = { return 4; 1 }; x } nested()"),
+            Value::Int(4)
+        );
+    }
+
+    #[test]
+    fn keeps_bindings_between_chunks_and_rolls_back_failures() {
+        let mut session = Session::new();
+        session.eval("fn inc(n) { n + 1 }").unwrap();
+        assert_eq!(session.eval("let x = 2;").unwrap(), Value::Unit);
+        assert_eq!(session.eval("inc(x)").unwrap(), Value::Int(3));
+        let error = session.eval("let y = 1 / 0;").unwrap_err();
+        match error {
+            EvalError::Runtime(error) => {
+                assert_eq!(error.kind, RuntimeErrorKind::DivisionByZero);
             }
-            fn fact(n: int) -> int {
-              if n <= 1 {
-                return 1;
-              } else {
-                return n * fact(n - 1);
-              }
+            other => panic!("expected runtime error, got {other:?}"),
+        }
+        match session.eval("y") {
+            Err(EvalError::Diagnostics(diagnostics)) => {
+                assert!(diagnostics[0].message.contains("undefined variable `y`"));
             }
-        "#;
-        let outcome = run_ok(source);
-        assert_eq!(outcome.stdout, "5\n120\n");
+            other => panic!("failed chunk should not bind y, got {other:?}"),
+        }
+        assert_eq!(session.eval("x").unwrap(), Value::Int(2));
     }
 
     #[test]
-    fn short_circuit_skips_division_by_zero() {
-        let source = r#"
-            fn main() -> int {
-              if false && (1 / 0 == 1) {
-                return 1;
-              }
-              return 0;
+    fn reports_syntax_undefined_division_and_overflow() {
+        match run("let = 1;") {
+            Err(EvalError::Diagnostics(diagnostics)) => {
+                assert_eq!(diagnostics[0].message, "expected binding name");
             }
-        "#;
-        let outcome = run_ok(source);
-        assert_eq!(outcome.value, Value::Int(0));
+            other => panic!("expected a syntax diagnostic, got {other:?}"),
+        }
+        let source = "print(nope);";
+        match run(source) {
+            Err(error @ EvalError::Diagnostics(_)) => {
+                let rendered = error.render("bad.jtp", source);
+                assert!(rendered.contains("undefined variable `nope`"));
+                assert!(rendered.contains("print(nope);"));
+            }
+            other => panic!("expected an undefined variable, got {other:?}"),
+        }
+        match run("1 / 0") {
+            Err(EvalError::Runtime(error)) => {
+                assert_eq!(error.kind, RuntimeErrorKind::DivisionByZero);
+                assert_eq!(error.message(), "division by zero");
+            }
+            other => panic!("expected division by zero, got {other:?}"),
+        }
+        match run("1 % 0") {
+            Err(EvalError::Runtime(error)) => {
+                assert_eq!(error.kind, RuntimeErrorKind::RemainderByZero);
+            }
+            other => panic!("expected remainder by zero, got {other:?}"),
+        }
+        match run("9223372036854775807 + 1") {
+            Err(EvalError::Runtime(error)) => assert_eq!(error.kind, RuntimeErrorKind::Overflow),
+            other => panic!("expected overflow, got {other:?}"),
+        }
+        match run("1 + true") {
+            Err(EvalError::Runtime(error)) => {
+                assert!(error.message().contains("type error"));
+            }
+            other => panic!("expected a type error, got {other:?}"),
+        }
+        match run("fn forever(n) { forever(n) } forever(0)") {
+            Err(EvalError::Runtime(error)) => {
+                assert_eq!(error.kind, RuntimeErrorKind::CallStackOverflow);
+            }
+            other => panic!("expected a stack overflow, got {other:?}"),
+        }
     }
 
     #[test]
-    fn division_by_zero_is_a_runtime_error() {
-        let source = "fn main() { print(1 / 0); }";
-        let Err(RunError::Runtime(err)) = run(source) else {
-            panic!("expected runtime error");
-        };
-        assert_eq!(err.message, "division by zero");
-    }
+    fn runs_the_sample_scripts() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let arithmetic = fs::read_to_string(root.join("arithmetic.jtp")).unwrap();
+        let (result, output) = run(&arithmetic).unwrap();
+        assert_eq!(result, Value::Unit);
+        assert_eq!(output, "42\n64\n84\n1\n");
 
-    #[test]
-    fn check_collects_type_errors_without_running() {
-        let source = "fn main() { let a: int = true; print(missing); }";
-        let Err(diagnostics) = check(source) else {
-            panic!("expected diagnostics");
-        };
-        assert!(diagnostics.len() >= 2);
+        let fibonacci = fs::read_to_string(root.join("fibonacci.jtp")).unwrap();
+        let (_, output) = run(&fibonacci).unwrap();
+        assert_eq!(output, "55\n");
+
+        let error_source = fs::read_to_string(root.join("error.jtp")).unwrap();
+        let error = run(&error_source).unwrap_err();
+        let rendered = error.render("error.jtp", &error_source);
+        assert!(rendered.contains("division by zero"));
+        assert!(rendered.contains("1 / 0"));
     }
 }

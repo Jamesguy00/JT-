@@ -1,11 +1,8 @@
-//! Recursive-descent parser. The AST lives in arenas on [`Ast`].
+//! Recursive descent for statements, Pratt parsing for expressions.
 
-use jtplus_span::Span;
-
-use crate::ast::{
-    Ast, BinaryOp, ExprId, ExprKind, Function, Param, StmtId, StmtKind, TypeName, UnaryOp,
-};
+use crate::ast::{Ast, BinaryOp, ExprId, ExprKind, Function, StmtId, StmtKind, UnaryOp};
 use crate::lexer;
+use crate::span::Span;
 use crate::token::{SyntaxError, Token, TokenKind};
 
 pub fn parse(source: &str) -> Result<Ast, SyntaxError> {
@@ -14,6 +11,7 @@ pub fn parse(source: &str) -> Result<Ast, SyntaxError> {
         tokens,
         index: 0,
         ast: Ast::new(),
+        pending_tail: None,
     }
     .parse_program()
 }
@@ -22,457 +20,454 @@ struct Parser {
     tokens: Vec<Token>,
     index: usize,
     ast: Ast,
+    /// An expression parsed where a statement was expected, waiting for `;` or end.
+    pending_tail: Option<ExprId>,
 }
 
 impl Parser {
     fn parse_program(mut self) -> Result<Ast, SyntaxError> {
-        while !matches!(self.peek().kind, TokenKind::Eof) {
-            self.parse_function()?;
+        let mut functions = Vec::new();
+        let mut top_stmts = Vec::new();
+        let mut tail = None;
+        while !self.at(&TokenKind::Eof) {
+            if self.at(&TokenKind::Fn) {
+                if tail.is_some() {
+                    return Err(self.error("expected `;` after expression"));
+                }
+                functions.push(self.parse_function()?);
+                continue;
+            }
+            if let Some(stmt) = self.parse_item()? {
+                if tail.is_some() {
+                    return Err(self.error("expected `;` after expression"));
+                }
+                top_stmts.push(stmt);
+            } else if let Some(expr) = self.pending_tail.take() {
+                if self.at(&TokenKind::Eof) {
+                    tail = Some(expr);
+                } else if self.is_blocky(expr) {
+                    let span = self.ast.expr(expr).span;
+                    top_stmts.push(self.ast.push_stmt(StmtKind::Expr(expr), span));
+                } else {
+                    return Err(self.error("expected `;` after expression"));
+                }
+            } else {
+                return Err(self.error("expected statement"));
+            }
         }
+        self.ast.functions = functions;
+        self.ast.top_stmts = top_stmts;
+        self.ast.tail = tail;
         Ok(self.ast)
     }
 
-    fn parse_function(&mut self) -> Result<(), SyntaxError> {
-        let start = self.peek().span;
-        self.expect(&TokenKind::Fn, "`fn`")?;
-        let (name, name_span) = self.expect_ident()?;
-        self.expect(&TokenKind::LParen, "`(`")?;
+    fn parse_function(&mut self) -> Result<Function, SyntaxError> {
+        let start = self.bump().span;
+        let name_token = self.expect_ident("expected function name")?;
+        let (name, name_span) = match name_token.kind {
+            TokenKind::Ident(name) => (name, name_token.span),
+            _ => unreachable!("expect_ident returns an identifier"),
+        };
+        self.expect(&TokenKind::LParen, "expected `(`")?;
         let mut params = Vec::new();
-        if !matches!(self.peek().kind, TokenKind::RParen) {
+        if !self.at(&TokenKind::RParen) {
             loop {
-                params.push(self.parse_param()?);
-                if matches!(self.peek().kind, TokenKind::Comma) {
+                let param = self.expect_ident("expected parameter name")?;
+                match param.kind {
+                    TokenKind::Ident(param_name) => params.push((param_name, param.span)),
+                    _ => unreachable!("expect_ident returns an identifier"),
+                }
+                if self.at(&TokenKind::Comma) {
                     self.bump();
-                    if matches!(self.peek().kind, TokenKind::RParen) {
-                        break;
-                    }
                     continue;
                 }
                 break;
             }
         }
-        self.expect(&TokenKind::RParen, "`)`")?;
-        let ret = if matches!(self.peek().kind, TokenKind::Arrow) {
-            self.bump();
-            Some(self.parse_type()?)
-        } else {
-            None
-        };
+        self.expect(&TokenKind::RParen, "expected `)`")?;
         let body = self.parse_block()?;
-        let span = start.merge(self.prev_span());
-        self.ast.functions.push(Function {
+        let end = self.ast.expr(body).span;
+        Ok(Function {
             name,
             name_span,
             params,
-            ret,
             body,
-            span,
-        });
-        Ok(())
-    }
-
-    fn parse_param(&mut self) -> Result<Param, SyntaxError> {
-        let (name, name_span) = self.expect_ident()?;
-        self.expect(&TokenKind::Colon, "`:`")?;
-        let (ty, ty_span) = self.parse_type()?;
-        Ok(Param {
-            name,
-            name_span,
-            ty,
-            ty_span,
-            span: name_span.merge(ty_span),
+            span: start.cover(end),
         })
     }
 
-    fn parse_type(&mut self) -> Result<(TypeName, Span), SyntaxError> {
-        let token = self.bump();
-        let ty = match token.kind {
-            TokenKind::IntType => TypeName::Int,
-            TokenKind::BoolType => TypeName::Bool,
-            TokenKind::StringType => TypeName::String,
-            other => {
-                return Err(SyntaxError {
-                    span: token.span,
-                    message: format!("expected type, found {other}"),
-                });
-            }
-        };
-        Ok((ty, token.span))
-    }
-
-    fn parse_block(&mut self) -> Result<Vec<StmtId>, SyntaxError> {
-        self.expect(&TokenKind::LBrace, "`{`")?;
-        let mut stmts = Vec::new();
-        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            stmts.push(self.parse_stmt()?);
+    /// Parse one statement.
+    ///
+    /// A bare expression is parked on `pending_tail` so the caller can decide
+    /// whether it is the block's value or needs a semicolon.
+    fn parse_item(&mut self) -> Result<Option<StmtId>, SyntaxError> {
+        if self.at(&TokenKind::Let) {
+            return Ok(Some(self.parse_let()?));
         }
-        self.expect(&TokenKind::RBrace, "`}`")?;
-        Ok(stmts)
-    }
-
-    fn parse_stmt(&mut self) -> Result<StmtId, SyntaxError> {
-        match self.peek().kind.clone() {
-            TokenKind::Let => self.parse_let(),
-            TokenKind::Return => self.parse_return(),
-            TokenKind::If => self.parse_if(),
-            TokenKind::While => self.parse_while(),
-            _ => {
-                let expr = self.parse_expr()?;
-                let semi = self.expect(&TokenKind::Semicolon, "`;`")?;
-                let span = self.ast.expr(expr).span.merge(semi.span);
-                Ok(self.push_stmt(StmtKind::Expr { expr }, span))
-            }
+        if self.at(&TokenKind::While) {
+            return Ok(Some(self.parse_while()?));
         }
+        if self.at(&TokenKind::Return) {
+            return Ok(Some(self.parse_return()?));
+        }
+        if self.at_assignment() {
+            return Ok(Some(self.parse_assign()?));
+        }
+        if self.at(&TokenKind::Fn) {
+            return Err(self.error("functions must be at the top level"));
+        }
+        let expr = self.parse_expr(0)?;
+        if self.eat(&TokenKind::Semicolon) {
+            let span = self.ast.expr(expr).span;
+            return Ok(Some(self.ast.push_stmt(StmtKind::Expr(expr), span)));
+        }
+        self.pending_tail = Some(expr);
+        Ok(None)
     }
 
     fn parse_let(&mut self) -> Result<StmtId, SyntaxError> {
-        let start = self.peek().span;
-        self.bump();
-        let (name, name_span) = self.expect_ident()?;
-        let ty = if matches!(self.peek().kind, TokenKind::Colon) {
-            self.bump();
-            Some(self.parse_type()?)
-        } else {
-            None
+        let start = self.bump().span;
+        let name_token = self.expect_ident("expected binding name")?;
+        let (name, name_span) = match name_token.kind {
+            TokenKind::Ident(name) => (name, name_token.span),
+            _ => unreachable!("expect_ident returns an identifier"),
         };
-        self.expect(&TokenKind::Eq, "`=`")?;
-        let init = self.parse_expr()?;
-        let semi = self.expect(&TokenKind::Semicolon, "`;`")?;
-        Ok(self.push_stmt(
+        self.expect(&TokenKind::Eq, "expected `=`")?;
+        let init = self.parse_expr(0)?;
+        self.expect(&TokenKind::Semicolon, "expected `;`")?;
+        let end = self.previous_span();
+        Ok(self.ast.push_stmt(
             StmtKind::Let {
                 name,
                 name_span,
-                ty,
                 init,
             },
-            start.merge(semi.span),
+            start.cover(end),
         ))
     }
 
-    fn parse_return(&mut self) -> Result<StmtId, SyntaxError> {
-        let start = self.peek().span;
-        self.bump();
-        let value = if matches!(self.peek().kind, TokenKind::Semicolon) {
-            None
-        } else {
-            Some(self.parse_expr()?)
+    fn parse_assign(&mut self) -> Result<StmtId, SyntaxError> {
+        let name_token = self.bump();
+        let (name, name_span) = match name_token.kind {
+            TokenKind::Ident(name) => (name, name_token.span),
+            _ => unreachable!("assignment starts with an identifier"),
         };
-        let semi = self.expect(&TokenKind::Semicolon, "`;`")?;
-        Ok(self.push_stmt(StmtKind::Return { value }, start.merge(semi.span)))
+        self.expect(&TokenKind::Eq, "expected `=`")?;
+        let value = self.parse_expr(0)?;
+        self.expect(&TokenKind::Semicolon, "expected `;`")?;
+        let end = self.previous_span();
+        Ok(self.ast.push_stmt(
+            StmtKind::Assign {
+                name,
+                name_span,
+                value,
+            },
+            name_span.cover(end),
+        ))
     }
 
-    fn parse_if(&mut self) -> Result<StmtId, SyntaxError> {
-        let start = self.peek().span;
-        self.bump();
-        let cond = self.parse_expr()?;
-        let then_body = self.parse_block()?;
-        let else_body = if matches!(self.peek().kind, TokenKind::Else) {
+    fn parse_while(&mut self) -> Result<StmtId, SyntaxError> {
+        let start = self.bump().span;
+        let cond = self.parse_expr(0)?;
+        let body = self.parse_block()?;
+        let end = self.ast.expr(body).span;
+        Ok(self
+            .ast
+            .push_stmt(StmtKind::While { cond, body }, start.cover(end)))
+    }
+
+    fn parse_return(&mut self) -> Result<StmtId, SyntaxError> {
+        let start = self.bump().span;
+        let value = self.parse_expr(0)?;
+        self.expect(&TokenKind::Semicolon, "expected `;`")?;
+        let end = self.previous_span();
+        Ok(self
+            .ast
+            .push_stmt(StmtKind::Return { value }, start.cover(end)))
+    }
+
+    fn parse_block(&mut self) -> Result<ExprId, SyntaxError> {
+        let start = self.expect(&TokenKind::LBrace, "expected `{`")?.span;
+        let mut stmts = Vec::new();
+        let mut tail = None;
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            if let Some(stmt) = self.parse_item()? {
+                if tail.is_some() {
+                    return Err(self.error("expected `;` after expression"));
+                }
+                stmts.push(stmt);
+            } else if let Some(expr) = self.pending_tail.take() {
+                if self.at(&TokenKind::RBrace) {
+                    tail = Some(expr);
+                    break;
+                } else if self.is_blocky(expr) {
+                    let span = self.ast.expr(expr).span;
+                    stmts.push(self.ast.push_stmt(StmtKind::Expr(expr), span));
+                } else {
+                    return Err(self.error("expected `;` after expression"));
+                }
+            } else {
+                return Err(self.error("expected statement"));
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace, "expected `}`")?.span;
+        Ok(self
+            .ast
+            .push_expr(ExprKind::Block { stmts, tail }, start.cover(end)))
+    }
+
+    fn parse_expr(&mut self, min_bp: u8) -> Result<ExprId, SyntaxError> {
+        let mut lhs = self.parse_prefix()?;
+        loop {
+            if self.at(&TokenKind::LParen) {
+                lhs = self.parse_call(lhs)?;
+                continue;
+            }
+            let Some((op, left_bp, right_bp)) = infix_binding(&self.peek().kind) else {
+                break;
+            };
+            if left_bp < min_bp {
+                break;
+            }
             self.bump();
-            if matches!(self.peek().kind, TokenKind::If) {
-                Some(vec![self.parse_if()?])
+            let rhs = self.parse_expr(right_bp)?;
+            let span = self.ast.expr(lhs).span.cover(self.ast.expr(rhs).span);
+            lhs = self.ast.push_expr(ExprKind::Binary { op, lhs, rhs }, span);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_prefix(&mut self) -> Result<ExprId, SyntaxError> {
+        let token = self.peek().clone();
+        match &token.kind {
+            TokenKind::Int(value) => {
+                let value = *value;
+                self.bump();
+                Ok(self.ast.push_expr(ExprKind::Int(value), token.span))
+            }
+            TokenKind::Str(value) => {
+                let value = value.clone();
+                self.bump();
+                Ok(self.ast.push_expr(ExprKind::Str(value), token.span))
+            }
+            TokenKind::True => {
+                self.bump();
+                Ok(self.ast.push_expr(ExprKind::Bool(true), token.span))
+            }
+            TokenKind::False => {
+                self.bump();
+                Ok(self.ast.push_expr(ExprKind::Bool(false), token.span))
+            }
+            TokenKind::Ident(name) => {
+                let name = name.clone();
+                self.bump();
+                Ok(self.ast.push_expr(ExprKind::Ident(name), token.span))
+            }
+            TokenKind::Minus => {
+                self.bump();
+                let expr = self.parse_expr(PREFIX_BP)?;
+                let span = token.span.cover(self.ast.expr(expr).span);
+                Ok(self.ast.push_expr(
+                    ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        expr,
+                    },
+                    span,
+                ))
+            }
+            TokenKind::Bang => {
+                self.bump();
+                let expr = self.parse_expr(PREFIX_BP)?;
+                let span = token.span.cover(self.ast.expr(expr).span);
+                Ok(self.ast.push_expr(
+                    ExprKind::Unary {
+                        op: UnaryOp::Not,
+                        expr,
+                    },
+                    span,
+                ))
+            }
+            TokenKind::LParen => {
+                self.bump();
+                let expr = self.parse_expr(0)?;
+                self.expect(&TokenKind::RParen, "expected `)`")?;
+                Ok(expr)
+            }
+            TokenKind::LBrace => self.parse_block(),
+            TokenKind::If => self.parse_if(),
+            _ => Err(self.error("expected expression")),
+        }
+    }
+
+    fn parse_if(&mut self) -> Result<ExprId, SyntaxError> {
+        let start = self.bump().span;
+        let cond = self.parse_expr(0)?;
+        let then_branch = self.parse_block()?;
+        let else_branch = if self.eat(&TokenKind::Else) {
+            if self.at(&TokenKind::If) {
+                Some(self.parse_if()?)
             } else {
                 Some(self.parse_block()?)
             }
         } else {
             None
         };
-        Ok(self.push_stmt(
-            StmtKind::If {
+        let end = else_branch
+            .map(|id| self.ast.expr(id).span)
+            .unwrap_or_else(|| self.ast.expr(then_branch).span);
+        Ok(self.ast.push_expr(
+            ExprKind::If {
                 cond,
-                then_body,
-                else_body,
+                then_branch,
+                else_branch,
             },
-            start.merge(self.prev_span()),
+            start.cover(end),
         ))
     }
 
-    fn parse_while(&mut self) -> Result<StmtId, SyntaxError> {
-        let start = self.peek().span;
-        self.bump();
-        let cond = self.parse_expr()?;
-        let body = self.parse_block()?;
-        Ok(self.push_stmt(
-            StmtKind::While { cond, body },
-            start.merge(self.prev_span()),
-        ))
+    fn parse_call(&mut self, callee: ExprId) -> Result<ExprId, SyntaxError> {
+        let open = self.expect(&TokenKind::LParen, "expected `(`")?.span;
+        let mut args = Vec::new();
+        if !self.at(&TokenKind::RParen) {
+            loop {
+                args.push(self.parse_expr(0)?);
+                if self.eat(&TokenKind::Comma) {
+                    continue;
+                }
+                break;
+            }
+        }
+        let close = self.expect(&TokenKind::RParen, "expected `)`")?.span;
+        let span = self.ast.expr(callee).span.cover(open).cover(close);
+        Ok(self.ast.push_expr(ExprKind::Call { callee, args }, span))
     }
 
-    fn parse_expr(&mut self) -> Result<ExprId, SyntaxError> {
-        self.parse_assignment()
+    fn is_blocky(&self, id: ExprId) -> bool {
+        matches!(
+            self.ast.expr(id).kind,
+            ExprKind::If { .. } | ExprKind::Block { .. }
+        )
     }
 
-    fn parse_assignment(&mut self) -> Result<ExprId, SyntaxError> {
-        if matches!(self.peek().kind, TokenKind::Ident(_))
+    fn at_assignment(&self) -> bool {
+        matches!(self.peek().kind, TokenKind::Ident(_))
             && matches!(
                 self.tokens.get(self.index + 1).map(|token| &token.kind),
                 Some(TokenKind::Eq)
             )
-        {
-            let name_tok = self.bump();
-            let (name, name_span) = match name_tok.kind {
-                TokenKind::Ident(name) => (name, name_tok.span),
-                _ => unreachable!("lookahead was an identifier"),
-            };
+    }
+
+    fn at(&self, kind: &TokenKind) -> bool {
+        std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(kind)
+    }
+
+    fn eat(&mut self, kind: &TokenKind) -> bool {
+        if std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(kind) {
             self.bump();
-            let value = self.parse_assignment()?;
-            let span = name_span.merge(self.ast.expr(value).span);
-            return Ok(self.push_expr(
-                ExprKind::Assign {
-                    name,
-                    name_span,
-                    value,
-                },
-                span,
-            ));
-        }
-        self.parse_or()
-    }
-
-    fn parse_or(&mut self) -> Result<ExprId, SyntaxError> {
-        let mut lhs = self.parse_and()?;
-        while matches!(self.peek().kind, TokenKind::OrOr) {
-            self.bump();
-            let rhs = self.parse_and()?;
-            lhs = self.binary(BinaryOp::Or, lhs, rhs);
-        }
-        Ok(lhs)
-    }
-
-    fn parse_and(&mut self) -> Result<ExprId, SyntaxError> {
-        let mut lhs = self.parse_equality()?;
-        while matches!(self.peek().kind, TokenKind::AndAnd) {
-            self.bump();
-            let rhs = self.parse_equality()?;
-            lhs = self.binary(BinaryOp::And, lhs, rhs);
-        }
-        Ok(lhs)
-    }
-
-    fn parse_equality(&mut self) -> Result<ExprId, SyntaxError> {
-        let mut lhs = self.parse_comparison()?;
-        loop {
-            let op = match self.peek().kind {
-                TokenKind::EqEq => BinaryOp::Eq,
-                TokenKind::NotEq => BinaryOp::NotEq,
-                _ => break,
-            };
-            self.bump();
-            let rhs = self.parse_comparison()?;
-            lhs = self.binary(op, lhs, rhs);
-        }
-        Ok(lhs)
-    }
-
-    fn parse_comparison(&mut self) -> Result<ExprId, SyntaxError> {
-        let mut lhs = self.parse_term()?;
-        loop {
-            let op = match self.peek().kind {
-                TokenKind::Lt => BinaryOp::Lt,
-                TokenKind::LtEq => BinaryOp::LtEq,
-                TokenKind::Gt => BinaryOp::Gt,
-                TokenKind::GtEq => BinaryOp::GtEq,
-                _ => break,
-            };
-            self.bump();
-            let rhs = self.parse_term()?;
-            lhs = self.binary(op, lhs, rhs);
-        }
-        Ok(lhs)
-    }
-
-    fn parse_term(&mut self) -> Result<ExprId, SyntaxError> {
-        let mut lhs = self.parse_factor()?;
-        loop {
-            let op = match self.peek().kind {
-                TokenKind::Plus => BinaryOp::Add,
-                TokenKind::Minus => BinaryOp::Sub,
-                _ => break,
-            };
-            self.bump();
-            let rhs = self.parse_factor()?;
-            lhs = self.binary(op, lhs, rhs);
-        }
-        Ok(lhs)
-    }
-
-    fn parse_factor(&mut self) -> Result<ExprId, SyntaxError> {
-        let mut lhs = self.parse_unary()?;
-        loop {
-            let op = match self.peek().kind {
-                TokenKind::Star => BinaryOp::Mul,
-                TokenKind::Slash => BinaryOp::Div,
-                _ => break,
-            };
-            self.bump();
-            let rhs = self.parse_unary()?;
-            lhs = self.binary(op, lhs, rhs);
-        }
-        Ok(lhs)
-    }
-
-    fn parse_unary(&mut self) -> Result<ExprId, SyntaxError> {
-        let op = match self.peek().kind {
-            TokenKind::Not => UnaryOp::Not,
-            TokenKind::Minus => UnaryOp::Neg,
-            _ => return self.parse_call(),
-        };
-        let start = self.bump().span;
-        let expr = self.parse_unary()?;
-        let span = start.merge(self.ast.expr(expr).span);
-        Ok(self.push_expr(ExprKind::Unary { op, expr }, span))
-    }
-
-    fn parse_call(&mut self) -> Result<ExprId, SyntaxError> {
-        let mut expr = self.parse_primary()?;
-        while matches!(self.peek().kind, TokenKind::LParen) {
-            let start = self.ast.expr(expr).span;
-            self.bump();
-            let mut args = Vec::new();
-            if !matches!(self.peek().kind, TokenKind::RParen) {
-                loop {
-                    args.push(self.parse_expr()?);
-                    if matches!(self.peek().kind, TokenKind::Comma) {
-                        self.bump();
-                        if matches!(self.peek().kind, TokenKind::RParen) {
-                            break;
-                        }
-                        continue;
-                    }
-                    break;
-                }
-            }
-            let end = self.expect(&TokenKind::RParen, "`)`")?.span;
-            expr = self.push_expr(ExprKind::Call { callee: expr, args }, start.merge(end));
-        }
-        Ok(expr)
-    }
-
-    fn parse_primary(&mut self) -> Result<ExprId, SyntaxError> {
-        let token = self.bump();
-        match token.kind {
-            TokenKind::IntLit(value) => Ok(self.push_expr(ExprKind::Int(value), token.span)),
-            TokenKind::StrLit(value) => Ok(self.push_expr(ExprKind::Str(value), token.span)),
-            TokenKind::True => Ok(self.push_expr(ExprKind::Bool(true), token.span)),
-            TokenKind::False => Ok(self.push_expr(ExprKind::Bool(false), token.span)),
-            TokenKind::Ident(name) => Ok(self.push_expr(ExprKind::Ident(name), token.span)),
-            TokenKind::LParen => {
-                let expr = self.parse_expr()?;
-                let end = self.expect(&TokenKind::RParen, "`)`")?.span;
-                self.ast.exprs[expr.0 as usize].span = token.span.merge(end);
-                Ok(expr)
-            }
-            other => Err(SyntaxError {
-                span: token.span,
-                message: format!("expected expression, found {other}"),
-            }),
+            true
+        } else {
+            false
         }
     }
 
-    fn binary(&mut self, op: BinaryOp, lhs: ExprId, rhs: ExprId) -> ExprId {
-        let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-        self.push_expr(ExprKind::Binary { op, lhs, rhs }, span)
+    fn expect(&mut self, kind: &TokenKind, message: &str) -> Result<Token, SyntaxError> {
+        if std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(kind) {
+            Ok(self.bump())
+        } else {
+            Err(self.error(message))
+        }
     }
 
-    fn push_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {
-        let id = ExprId(self.ast.exprs.len() as u32);
-        self.ast.exprs.push(crate::ast::Expr { kind, span });
-        id
-    }
-
-    fn push_stmt(&mut self, kind: StmtKind, span: Span) -> StmtId {
-        let id = StmtId(self.ast.stmts.len() as u32);
-        self.ast.stmts.push(crate::ast::Stmt { kind, span });
-        id
-    }
-
-    fn peek(&self) -> &Token {
-        &self.tokens[self.index]
-    }
-
-    fn prev_span(&self) -> Span {
-        self.tokens[self.index.saturating_sub(1)].span
+    fn expect_ident(&mut self, message: &str) -> Result<Token, SyntaxError> {
+        if matches!(self.peek().kind, TokenKind::Ident(_)) {
+            Ok(self.bump())
+        } else {
+            Err(self.error(message))
+        }
     }
 
     fn bump(&mut self) -> Token {
-        let token = self.tokens[self.index].clone();
+        let token = self.peek().clone();
         if !matches!(token.kind, TokenKind::Eof) {
             self.index += 1;
         }
         token
     }
 
-    fn expect(&mut self, expected: &TokenKind, what: &str) -> Result<Token, SyntaxError> {
-        if std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(expected) {
-            Ok(self.bump())
-        } else {
-            Err(SyntaxError {
-                span: self.peek().span,
-                message: format!("expected {what}, found {}", self.peek().kind),
-            })
-        }
+    fn peek(&self) -> &Token {
+        &self.tokens[self.index]
     }
 
-    fn expect_ident(&mut self) -> Result<(String, Span), SyntaxError> {
-        let token = self.bump();
-        match token.kind {
-            TokenKind::Ident(name) => Ok((name, token.span)),
-            other => Err(SyntaxError {
-                span: token.span,
-                message: format!("expected identifier, found {other}"),
-            }),
-        }
+    fn previous_span(&self) -> Span {
+        self.tokens[self.index.saturating_sub(1)].span
     }
+
+    fn error(&self, message: &str) -> SyntaxError {
+        SyntaxError::new(self.peek().span, message)
+    }
+}
+
+/// Binding power of unary `-` and `!`.
+const PREFIX_BP: u8 = 13;
+
+/// Left and right binding powers. Left-associative operators use `right = left + 1`.
+fn infix_binding(kind: &TokenKind) -> Option<(BinaryOp, u8, u8)> {
+    let (op, power) = match kind {
+        TokenKind::OrOr => (BinaryOp::Or, 1),
+        TokenKind::AndAnd => (BinaryOp::And, 3),
+        TokenKind::EqEq => (BinaryOp::Eq, 5),
+        TokenKind::NotEq => (BinaryOp::NotEq, 5),
+        TokenKind::Lt => (BinaryOp::Lt, 7),
+        TokenKind::LtEq => (BinaryOp::LtEq, 7),
+        TokenKind::Gt => (BinaryOp::Gt, 7),
+        TokenKind::GtEq => (BinaryOp::GtEq, 7),
+        TokenKind::Plus => (BinaryOp::Add, 9),
+        TokenKind::Minus => (BinaryOp::Sub, 9),
+        TokenKind::Star => (BinaryOp::Mul, 11),
+        TokenKind::Slash => (BinaryOp::Div, 11),
+        TokenKind::Percent => (BinaryOp::Rem, 11),
+        _ => return None,
+    };
+    Some((op, power, power + 1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::BinaryOp;
+
+    fn binary_op(ast: &Ast, id: ExprId) -> BinaryOp {
+        match ast.expr(id).kind {
+            ExprKind::Binary { op, .. } => op,
+            ref other => panic!("expected binary expr, got {other:?}"),
+        }
+    }
 
     #[test]
     fn multiplication_binds_tighter_than_addition() {
-        let ast = parse("fn main() { 1 + 2 * 3; }").expect("parse");
-        let StmtKind::Expr { expr } = ast.stmt(ast.functions[0].body[0]).kind.clone() else {
-            panic!("expression statement");
-        };
-        let ExprKind::Binary {
-            op: BinaryOp::Add,
-            lhs,
-            rhs,
-        } = ast.expr(expr).kind.clone()
-        else {
-            panic!("addition");
-        };
-        assert!(matches!(ast.expr(lhs).kind, ExprKind::Int(1)));
-        let ExprKind::Binary {
-            op: BinaryOp::Mul,
-            lhs,
-            rhs,
-        } = ast.expr(rhs).kind.clone()
-        else {
-            panic!("multiplication");
-        };
-        assert!(matches!(ast.expr(lhs).kind, ExprKind::Int(2)));
-        assert!(matches!(ast.expr(rhs).kind, ExprKind::Int(3)));
+        let ast = parse("1 + 2 * 3").unwrap();
+        let root = ast.tail.unwrap();
+        assert_eq!(binary_op(&ast, root), BinaryOp::Add);
+        match ast.expr(root).kind {
+            ExprKind::Binary { rhs, .. } => assert_eq!(binary_op(&ast, rhs), BinaryOp::Mul),
+            _ => unreachable!(),
+        }
     }
 
     #[test]
-    fn parses_else_if() {
-        let source = "fn main() { if true { } else if false { } else { } }";
-        let ast = parse(source).expect("parse");
-        let StmtKind::If { else_body, .. } = &ast.stmt(ast.functions[0].body[0]).kind else {
-            panic!("if");
-        };
-        let else_body = else_body.as_ref().expect("else");
-        assert!(matches!(ast.stmt(else_body[0]).kind, StmtKind::If { .. }));
+    fn parses_else_if_and_a_function() {
+        let source = "fn abs(n) { if n < 0 { -n } else if n == 0 { 0 } else { n } }";
+        let ast = parse(source).unwrap();
+        assert_eq!(ast.functions.len(), 1);
+        assert_eq!(ast.functions[0].params.len(), 1);
+        assert!(ast.top_stmts.is_empty());
     }
 
     #[test]
-    fn reports_a_parse_error_with_a_span() {
-        let source = "fn main( { }";
-        let error = parse(source).expect_err("parse");
-        assert!(error.message.contains("expected"));
+    fn reports_a_syntax_error_span() {
+        let source = "let = 1;";
+        let error = parse(source).unwrap_err();
         assert!(error.span.start <= error.span.end);
-        assert!(error.span.end as usize <= source.len());
+        assert!((error.span.end as usize) <= source.len());
+        assert_eq!(error.message, "expected binding name");
     }
 }
