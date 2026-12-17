@@ -21,14 +21,16 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 - `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics to an editor and answers a hover on the error.
 - A bytecode VM runs programs. It agrees with the tree-walk interpreter, including the 64-frame call limit.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
+- `examples/tiny.jtm`, an interpreter for a small expression language, written in JT-. Names live in a map, source can come from a file, and `jtminus test examples/tiny.jtm` checks the suite. `jtminus run examples/tiny_run.jtm` prints `64`.
 
 ## Still to build
 
-These are the gaps between the interpreter and the language above. The order is the build order.
+These are the gaps between this implementation and a language you would reach for the way you reach for Python or Rust. The order is the build order.
 
-1. **A larger program, then self-hosting.** A substantial JT- program that uses files, maps, and tests. Self-hosting the implementation follows that program.
+1. **Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
+2. **The rest of a daily language.** Named functions and methods as values. Ordering for strings. Map literals, and `for` over a map. A module path beyond one relative file, with argument types checked across imports. Completion and go to definition in the language server.
 
-The next piece of work is a larger program written in JT-.
+The next piece of work is a compiler written in JT-.
 
 ## A first program
 
@@ -44,7 +46,7 @@ fn fib(n) {
 print(fib(10));
 ```
 
-`examples/fibonacci.jtm` is that program. `examples/sieve.jtm` builds the primes below 30 with arrays, `push`, and `len`. `examples/shapes.jtm`, `examples/result.jtm`, and `examples/option.jtm` show structs, enums, and `?`.
+`examples/fibonacci.jtm` is that program. `examples/sieve.jtm` builds the primes below 30 with arrays, `push`, and `len`. `examples/shapes.jtm`, `examples/result.jtm`, and `examples/option.jtm` show structs, enums, and `?`. `examples/tiny.jtm` is a small language implemented in JT-, and `examples/sample.tiny` is a program in that language.
 
 ## Commands
 
@@ -54,6 +56,8 @@ cargo run -p jtminus-cli -- check examples/words.jtm
 cargo run -p jtminus-cli -- test examples/tests.jtm
 cargo run -p jtminus-cli -- fmt examples/tests.jtm
 cargo run -p jtminus-cli -- lsp
+cargo run -p jtminus-cli -- test examples/tiny.jtm
+cargo run -p jtminus-cli -- run examples/tiny_run.jtm
 cargo run -p jtminus-cli
 ```
 

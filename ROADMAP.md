@@ -15,14 +15,16 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Tooling commands. `jtminus check` type-checks a file and its imports without running them. `jtminus test` runs every `fn test_...()` and continues after a failure. `jtminus fmt` rewrites a file in a stable layout and keeps `//` comments. `examples/tests.jtm` is a small suite.
 - [x] Bytecode VM. `jtminus run`, the REPL, and `jtminus test` execute compiled bytecode. Differential tests compare it with the tree walk on every example and on the 64-frame limit.
 - [x] Language server. `jtminus lsp` speaks JSON-RPC on standard input. It publishes the diagnostics from `jtminus check`, including the `help:` line, and answers hover on an error.
+- [x] A hosted language. `examples/tiny.jtm` interprets numbers, `+ - * /`, parentheses, names, `let`, and `//` comments. Names are a `Map`. `examples/tiny_run.jtm` reads `examples/sample.tiny` and prints `64`. `jtminus test examples/tiny.jtm` runs the suite.
 
-That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, and an editor connection. It is not the finished language.
+That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, and a second language written in JT-. The JT- compiler itself is still the Rust code in this repository.
 
 ## Still to build
 
-Work proceeds in this order. Each item should land with tests, an example, and an update to `SPEC.md`.
+Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`.
 
-1. **A larger program, then self-hosting.** A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
+1. **Self-host the JT- compiler.** A program written in JT- that reads JT- source. `examples/tiny.jtm` is the first language hosted here. It implements a smaller language, and the JT- compiler remains the Rust crates.
+2. **Depth for everyday programs.** Named functions and methods as values. String ordering. Map literals and `for` over a map. Imports that are more than a relative path, with argument types checked across files. Completion and go to definition in `jtminus lsp`.
 
 ## Design decisions
 
@@ -117,6 +119,8 @@ These are the present gaps. The build order is in "Still to build".
 - A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
 - Closures do not take their own type parameters.
 - A map is a value built with `map` and `insert`. It is not a literal, and `for` walks `keys(map)` rather than the map itself.
-- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` publishes diagnostics and hover text. It does not complete names or jump to a definition. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
+- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` publishes diagnostics and hover text. Completion and go to definition are still to build. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
+- A struct field is resolved from the value's known shape. Annotate a `let` when the value comes back from `Result`, as `examples/tiny.jtm` does with `let step: Step`.
+- The JT- compiler and virtual machine are the Rust crates. `examples/tiny.jtm` is a separate interpreter that those crates run.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.
 - The REPL prints `> ` before each read, including once more when input ends.

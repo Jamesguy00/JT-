@@ -1,0 +1,4 @@
+// price times quantity, plus a fee
+let price = 20
+let qty = 3
+price * qty + 4

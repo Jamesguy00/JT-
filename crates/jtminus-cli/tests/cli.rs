@@ -225,6 +225,21 @@ fn serves_diagnostics_over_lsp() {
 }
 
 #[test]
+fn runs_the_tiny_language() {
+    let tested = jtminus(&["test", example("tiny.jtm").to_str().unwrap()], None);
+    assert!(tested.status.success(), "{}", text(&tested.stderr));
+    let stdout = text(&tested.stdout);
+    assert!(stdout.contains("ok test_sample_file"), "{stdout}");
+    assert!(stdout.contains("13 passed, 0 failed"), "{stdout}");
+    let ran = jtminus(&["run", example("tiny_run.jtm").to_str().unwrap()], None);
+    assert!(ran.status.success(), "{}", text(&ran.stderr));
+    assert_eq!(text(&ran.stdout), "64\n");
+    let quiet = jtminus(&["run", example("tiny.jtm").to_str().unwrap()], None);
+    assert!(quiet.status.success(), "{}", text(&quiet.stderr));
+    assert!(text(&quiet.stdout).is_empty());
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

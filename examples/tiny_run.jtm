@@ -1,0 +1,10 @@
+// Run examples/sample.tiny and print the number it computes.
+import "tiny.jtm";
+
+match read("sample.tiny") {
+  Ok(text) => match eval_program(text) {
+    Ok(n) => print(n),
+    Err(message) => print(message),
+  },
+  Err(message) => print(message),
+}
