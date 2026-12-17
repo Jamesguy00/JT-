@@ -670,6 +670,18 @@ mod tests {
         Value::Float(value.to_bits())
     }
 
+    /// A private directory for one test. The counter keeps parallel tests
+    /// from deleting each other's files when they share a process id.
+    fn scratch_dir(label: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("jtminus-{label}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn evaluates_precedence_arithmetic_and_logic() {
         assert_eq!(value("1 + 2 * 3"), Value::Int(7));
@@ -989,9 +1001,7 @@ mod tests {
 
     #[test]
     fn import_loads_a_file_once_and_rejects_cycles() {
-        let dir = std::env::temp_dir().join(format!("jtminus-import-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = scratch_dir("import-cycle");
         fs::write(dir.join("math.jtm"), "fn square(n: int) -> int { n * n }\n").unwrap();
         fs::write(
             dir.join("main.jtm"),
@@ -1050,9 +1060,7 @@ mod tests {
 
     #[test]
     fn files_round_trip_and_report_a_missing_path() {
-        let dir = std::env::temp_dir().join(format!("jtminus-files-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = scratch_dir("files");
         let path = dir.join("note.txt");
         let path_lit = path.display().to_string().replace('\\', "\\\\");
         let (value, output) = run(&format!(
@@ -1257,8 +1265,7 @@ mod tests {
             .check_text("let m: Map<str, int> = map{};\n", Path::new("."))
             .is_empty());
 
-        let dir = std::env::temp_dir().join(format!("jtminus-import-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = scratch_dir("import-check");
         fs::create_dir_all(dir.join("pkg")).unwrap();
         fs::write(
             dir.join("lib.jtm"),
@@ -1303,9 +1310,7 @@ mod tests {
 
     #[test]
     fn tests_keep_going_after_one_fails() {
-        let dir = std::env::temp_dir().join(format!("jtminus-suite-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = scratch_dir("suite");
         let path = dir.join("suite.jtm");
         let source = "fn test_ok() { assert(true); }\n\
                       fn test_bad() { assert(false); }\n\
@@ -1337,9 +1342,7 @@ mod tests {
     #[test]
     fn formatted_examples_run_like_the_originals() {
         let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-        let dir = std::env::temp_dir().join(format!("jtminus-fmt-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = scratch_dir("fmt");
         for entry in fs::read_dir(&examples).unwrap() {
             let entry = entry.unwrap();
             let name = entry.file_name();
