@@ -30,7 +30,7 @@ type = "fn" "(" [type {"," type}] ")" "->" type
      | "(" type ")"
 ```
 
-`range` is the type of `start..end`. It is not written as an annotation. `Option<T>` and `Result<T, E>` are built in. A struct or enum name is a type after it is declared. Annotations are optional. A `let` without a type takes the type of its initializer. A parameter or result without a type is inferred from the function body and from call sites. Every function is declared before its body is checked, so recursion type-checks. A type variable that is still free at the end of the chunk becomes `unit`, except the element type of an empty array, which is the error `cannot infer element type`. An unknown annotation name is `unknown type`.
+`range` is the type of `start..end`. It is not written as an annotation. `Option<T>`, `Result<T, E>`, and `Map<K, V>` are built in. A struct or enum name is a type after it is declared. Annotations are optional. A `let` without a type takes the type of its initializer. A parameter or result without a type is inferred from the function body and from call sites. Every function is declared before its body is checked, so recursion type-checks. A type variable that is still free at the end of the chunk becomes `unit`, except the element type of an empty array, which is the error `cannot infer element type`. An unknown annotation name is `unknown type`.
 
 `print` accepts one value of any type and returns `unit`.
 
@@ -129,6 +129,14 @@ These names exist before any program runs. They are not values.
 | `assert(condition)` | Returns `unit` when `condition` is true. A false condition is `assertion failed`. |
 | `read(path)` | `Result<str, str>`. `Ok` is the file text. `Err` is why the file could not be read. |
 | `lines(path)` | `Result<[str], str>`. `Ok` is the lines of the file. A final empty line after a trailing newline is omitted. An empty file is `[]`. |
+| `split(text, sep)` | An array of strings. An empty separator splits into characters. |
+| `join(parts, sep)` | Joins an array of strings with `sep`. An empty array joins to `""`. |
+| `contains(text, part)` | `true` when `part` occurs in `text`. |
+| `trim(text)` | `text` with whitespace removed from both ends. |
+| `map()` | An empty `Map`. The key and value types come from later `insert` calls or from an annotation such as `Map<str, int>`. |
+| `insert(map, key, value)` | A new map. A key already present keeps its place and takes the new value. |
+| `get(map, key)` | `Some(value)` or `None`. |
+| `keys(map)` | The keys in insertion order. |
 | `write(path, text)` | `Result<unit, str>`. `Ok` means the file was written. `Err` is why it could not be written. |
 
 A relative path is resolved from the file that is running. In the REPL it is resolved from the current directory. An absolute path is used as written.

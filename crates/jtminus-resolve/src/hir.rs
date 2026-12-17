@@ -52,6 +52,14 @@ pub enum Builtin {
     Read,
     Write,
     Lines,
+    Split,
+    Join,
+    Contains,
+    Trim,
+    MapNew,
+    Insert,
+    Get,
+    Keys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

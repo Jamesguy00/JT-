@@ -47,6 +47,14 @@ fn runs_arithmetic_and_fibonacci() {
 }
 
 #[test]
+fn runs_words() {
+    let words = jtminus(&["run", example("words.jtm").to_str().unwrap()], None);
+    assert!(words.status.success(), "{}", text(&words.stderr));
+    assert_eq!(text(&words.stdout), "one two two\ntrue\nSome(2)\n2\n");
+    assert!(text(&words.stderr).is_empty());
+}
+
+#[test]
 fn runs_files() {
     let files = jtminus(&["run", example("files.jtm").to_str().unwrap()], None);
     assert!(files.status.success(), "{}", text(&files.stderr));

@@ -251,7 +251,7 @@ impl<'a> Parser<'a> {
         };
         let known = matches!(
             name.as_str(),
-            "int" | "float" | "bool" | "str" | "unit" | "Option" | "Result"
+            "int" | "float" | "bool" | "str" | "unit" | "Option" | "Result" | "Map"
         ) || self.known_types.contains(&name)
             || self.type_params.iter().any(|param| param == &name);
         if !known {

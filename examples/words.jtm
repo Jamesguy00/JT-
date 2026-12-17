@@ -1,0 +1,16 @@
+let parts = split(trim("  one,two,two  "), ",");
+print(join(parts, " "));
+print(contains("hello", "ell"));
+let counts = map();
+for word in parts {
+  match get(counts, word) {
+    Some(n) => {
+      counts = insert(counts, word, n + 1);
+    },
+    None => {
+      counts = insert(counts, word, 1);
+    },
+  }
+}
+print(get(counts, "two"));
+print(len(keys(counts)));

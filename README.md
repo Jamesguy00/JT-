@@ -17,7 +17,7 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 - Control flow: `if`, `while`, `for`, `break`, `continue`, exhaustive `match`, and `?`.
 - Functions, methods, and closures that capture by value.
 - `import "file.jtm";`, loaded once, with cycles rejected.
-- Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, and `lines`. File failures are `Result` values.
+- Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `map`, `insert`, `get`, and `keys`. File failures are `Result` values. `Map<K, V>` keeps keys in insertion order.
 - `jtminus run file.jtm`, and a REPL when `jtminus` is started with no arguments.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 
@@ -25,11 +25,10 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 
 These are the gaps between the interpreter and the language above. The order is the build order.
 
-1. **Strings and maps.** Strings have index, slice, interpolation, `+`, and `lines`. There is no `split`, `join`, `contains`, or `trim`, and no map type. `push` only grows arrays.
-2. **Tests and checking as commands.** There is no `jtminus test`, `jtminus check`, or formatter.
-3. **A faster runtime** that matches the tree walk, then editor support.
+1. **Tests and checking as commands.** There is no `jtminus test`, `jtminus check`, or formatter.
+2. **A faster runtime** that matches the tree walk, then editor support.
 
-A map type and the remaining string helpers are the next work. A bytecode VM and a language server come after the language can express ordinary programs.
+`jtminus check`, `jtminus test`, and `jtminus fmt` are the next work. A bytecode VM and a language server come after those commands.
 
 ## A first program
 

@@ -759,7 +759,126 @@ impl Vm<'_> {
             Builtin::Read => self.read_file(values.first(), span, false),
             Builtin::Lines => self.read_file(values.first(), span, true),
             Builtin::Write => self.write_file(values.first(), values.get(1), span),
+            Builtin::Split => self.split_text(values.first(), values.get(1), span),
+            Builtin::Join => self.join_text(values.first(), values.get(1), span),
+            Builtin::Contains => self.contains_text(values.first(), values.get(1), span),
+            Builtin::Trim => self.trim_text(values.first(), span),
+            Builtin::MapNew => Ok(Value::Map(Vec::new())),
+            Builtin::Insert => self.insert_map(values.first(), values.get(1), values.get(2), span),
+            Builtin::Get => self.get_map(values.first(), values.get(1), span),
+            Builtin::Keys => self.keys_map(values.first(), span),
         }
+    }
+
+    fn split_text(
+        &self,
+        text: Option<&Value>,
+        sep: Option<&Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let (Some(Value::Str(text)), Some(Value::Str(sep))) = (text, sep) else {
+            return Err(type_error(span, "split needs two strings").into());
+        };
+        let parts: Vec<Value> = if sep.is_empty() {
+            text.chars().map(|ch| Value::Str(ch.to_string())).collect()
+        } else {
+            text.split(sep)
+                .map(|part| Value::Str(part.to_string()))
+                .collect()
+        };
+        Ok(Value::Array(parts))
+    }
+
+    fn join_text(
+        &self,
+        parts: Option<&Value>,
+        sep: Option<&Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let (Some(Value::Array(parts)), Some(Value::Str(sep))) = (parts, sep) else {
+            return Err(type_error(span, "join needs an array of strings and a separator").into());
+        };
+        let mut text = String::new();
+        for (index, part) in parts.iter().enumerate() {
+            let Value::Str(part) = part else {
+                return Err(type_error(span, "join needs an array of strings").into());
+            };
+            if index > 0 {
+                text.push_str(sep);
+            }
+            text.push_str(part);
+        }
+        Ok(Value::Str(text))
+    }
+
+    fn contains_text(
+        &self,
+        text: Option<&Value>,
+        part: Option<&Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let (Some(Value::Str(text)), Some(Value::Str(part))) = (text, part) else {
+            return Err(type_error(span, "contains needs two strings").into());
+        };
+        Ok(Value::Bool(text.contains(part.as_str())))
+    }
+
+    fn trim_text(&self, text: Option<&Value>, span: Span) -> Result<Value, Early> {
+        let Some(Value::Str(text)) = text else {
+            return Err(type_error(span, "trim needs a string").into());
+        };
+        Ok(Value::Str(text.trim().to_string()))
+    }
+
+    fn insert_map(
+        &self,
+        map: Option<&Value>,
+        key: Option<&Value>,
+        value: Option<&Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let (Some(Value::Map(pairs)), Some(key), Some(value)) = (map, key, value) else {
+            return Err(type_error(span, "insert needs a map, a key, and a value").into());
+        };
+        let mut pairs = pairs.clone();
+        if let Some((_, slot)) = pairs.iter_mut().find(|(found, _)| found == key) {
+            *slot = value.clone();
+        } else {
+            pairs.push((key.clone(), value.clone()));
+        }
+        Ok(Value::Map(pairs))
+    }
+
+    fn get_map(
+        &self,
+        map: Option<&Value>,
+        key: Option<&Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let (Some(Value::Map(pairs)), Some(key)) = (map, key) else {
+            return Err(type_error(span, "get needs a map and a key").into());
+        };
+        match pairs.iter().find(|(found, _)| found == key) {
+            Some((_, value)) => Ok(Value::Enum {
+                name: "Option".to_string(),
+                variant: "Some".to_string(),
+                fields: vec![value.clone()],
+            }),
+            None => Ok(Value::Enum {
+                name: "Option".to_string(),
+                variant: "None".to_string(),
+                fields: Vec::new(),
+            }),
+        }
+    }
+
+    fn keys_map(&self, map: Option<&Value>, span: Span) -> Result<Value, Early> {
+        let Some(Value::Map(pairs)) = map else {
+            return Err(type_error(span, "keys needs a map").into());
+        };
+        Ok(Value::Array(
+            pairs.iter().map(|(key, _)| key.clone()).collect(),
+        ))
     }
 
     fn read_file(&self, path: Option<&Value>, span: Span, as_lines: bool) -> Result<Value, Early> {

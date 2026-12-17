@@ -226,6 +226,17 @@ fn type_hint(message: &str) -> Option<String> {
                 .to_string(),
         );
     }
+    if message.contains("cannot join") {
+        return Some(
+            "`join` takes an array of strings and a separator, as in `join(parts, \",\")`."
+                .to_string(),
+        );
+    }
+    if message.contains("as a map") || message.contains("needs a map") {
+        return Some(
+            "Start from `map()` and add entries with `insert(scores, key, value)`.".to_string(),
+        );
+    }
     if message.contains("cannot convert") && message.contains("to int") {
         return Some(
             "`int` accepts an `int`, a `float`, or a decimal string such as `\"42\"`.".to_string(),

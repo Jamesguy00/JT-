@@ -45,6 +45,8 @@ pub enum Value {
     },
     /// Index into the session's closure table.
     Closure(u32),
+    /// Key-value pairs in insertion order. An existing key keeps its place.
+    Map(Vec<(Value, Value)>),
     Unit,
 }
 
@@ -60,6 +62,7 @@ impl Value {
             Value::Struct { .. } => "struct",
             Value::Enum { .. } => "enum",
             Value::Closure(_) => "closure",
+            Value::Map(_) => "map",
             Value::Unit => "unit",
         }
     }
@@ -121,6 +124,16 @@ impl std::fmt::Display for Value {
                 }
             }
             Value::Closure(_) => write!(formatter, "fn"),
+            Value::Map(pairs) => {
+                write!(formatter, "map{{")?;
+                for (index, (key, value)) in pairs.iter().enumerate() {
+                    if index > 0 {
+                        write!(formatter, ", ")?;
+                    }
+                    write!(formatter, "{key}: {value}")?;
+                }
+                write!(formatter, "}}")
+            }
             Value::Unit => write!(formatter, "()"),
         }
     }
@@ -721,6 +734,44 @@ mod tests {
         let rendered = error.render("a.jtm", "import \"b.jtm\";\n");
         assert!(rendered.contains("import cycle"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strings_and_maps_count_words() {
+        let (value, output) = run("let parts = split(trim(\"  one,two,two  \"), \",\");
+             assert(join(split(\"ab\", \"\"), \"\") == \"ab\");
+             assert(join([], \",\") == \"\");
+             let counts: Map<str, int> = map();
+             for word in parts {
+               match get(counts, word) {
+                 Some(n) => { counts = insert(counts, word, n + 1); },
+                 None => { counts = insert(counts, word, 1); },
+               }
+             }
+             counts = insert(counts, \"one\", 7);
+             match get(counts, \"one\") {
+               Some(n) => n,
+               None => 0,
+             }")
+        .unwrap();
+        assert_eq!(value, Value::Int(7));
+        assert_eq!(output, "");
+        let keys = run("let scores = insert(insert(map(), \"a\", 1), \"b\", 2);
+             scores = insert(scores, \"a\", 3);
+             keys(scores)")
+        .unwrap()
+        .0;
+        assert_eq!(
+            keys,
+            Value::Array(vec![
+                Value::Str("a".to_string()),
+                Value::Str("b".to_string())
+            ])
+        );
+        let error = run("contains(1, \"a\")").unwrap_err();
+        assert!(error
+            .render("t.jtm", "contains(1, \"a\")")
+            .contains("type error"));
     }
 
     #[test]

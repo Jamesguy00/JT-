@@ -10,19 +10,18 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] M0.4 — Closures, generics, and modules. Anonymous `fn` values capture by value, functions and algebraic types take type parameters, and `import` loads a file once and rejects cycles.
 - [x] M0.5 — A first standard library. `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` sit beside `print`. `examples/sieve.jtm` finds primes.
 - [x] Teaching errors. Every diagnostic keeps its reason and adds a `help:` line with one concrete fix. A type parameter is printed by its name, so `x + 1` inside `fn bad<T>(x: T)` says `cannot add T and int`.
-
-That is a typed interpreter for small programs. It is the foundation, not the finished language.
-
 - [x] Files. `read`, `write`, and `lines` return `Result`. A missing file is `Err`, which a program can `match`. `examples/files.jtm` reads `examples/math.jtm`.
+- [x] Strings and maps. `split`, `join`, `contains`, `trim`, and `Map<K, V>` with `map`, `insert`, `get`, and `keys`. `examples/words.jtm` counts words.
+
+That is a typed interpreter that can handle files, strings, and maps. It is the foundation, not the finished language.
 
 ## Still to build
 
 Work proceeds in this order. Each item should land with tests, an example, and an update to `SPEC.md`.
 
-1. **Strings and collections.** `split`, `join`, `contains`, `trim`, and a `map` type with lookup, insert, and key iteration. Arrays stay the sequence type; `push` keeps returning a new array.
-3. **Tooling.** `jtminus check` type-checks a file and does not run it. `jtminus test` runs `test` functions and reports failures. `jtminus fmt` formats a file. The REPL keeps working across all three.
-4. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
-5. **Editor support, then larger programs.** A small language server after `check` exists. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
+1. **Tooling.** `jtminus check` type-checks a file and does not run it. `jtminus test` runs `test` functions and reports failures. `jtminus fmt` formats a file. The REPL keeps working across all three.
+2. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
+3. **Editor support, then larger programs.** A small language server after `check` exists. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
 
 ## Design decisions
 
@@ -116,7 +115,7 @@ These are the present gaps. The build order is in "Still to build".
 
 - A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
 - Closures do not take their own type parameters.
-- There is no map type, and no string operations beyond index, slice, interpolation, `+`, `len`, `str`, `read`, and `lines`.
+- A map is a value built with `map` and `insert`. It is not a literal, and `for` walks `keys(map)` rather than the map itself.
 - The only backend is the tree-walk interpreter.
 - There is no formatter, check-only mode, test runner, or language server.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.

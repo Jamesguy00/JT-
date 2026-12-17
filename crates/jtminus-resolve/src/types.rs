@@ -82,6 +82,7 @@ enum Node {
     Option(u32),
     #[allow(dead_code)]
     Result(u32, u32),
+    Map(u32, u32),
     /// A generic type parameter. It unifies only with itself.
     Rigid(u32),
     StructApp {
@@ -218,6 +219,10 @@ impl<'a> Cx<'a> {
 
     fn result_ty(&mut self, ok: u32, err: u32) -> u32 {
         self.primitive(Node::Result(ok, err))
+    }
+
+    fn map_ty(&mut self, key: u32, value: u32) -> u32 {
+        self.primitive(Node::Map(key, value))
     }
 
     fn rigid(&mut self, index: u32, name: &str) -> u32 {
@@ -399,6 +404,17 @@ impl<'a> Cx<'a> {
                 }
                 ok
             }
+            (Node::Map(k1, v1), Node::Map(k2, v2)) => {
+                let ok = self.unify(k1, k2, span) && self.unify(v1, v2, span);
+                if ok {
+                    let a = self.find(a);
+                    let b = self.find(b);
+                    if a != b {
+                        self.link(a, b);
+                    }
+                }
+                ok
+            }
             (
                 Node::Fun {
                     params: p1,
@@ -503,6 +519,11 @@ impl<'a> Cx<'a> {
                 "Result<{}, {}>",
                 self.render_depth(ok, depth - 1),
                 self.render_depth(err, depth - 1)
+            ),
+            Node::Map(key, value) => format!(
+                "Map<{}, {}>",
+                self.render_depth(key, depth - 1),
+                self.render_depth(value, depth - 1)
             ),
         }
     }
@@ -616,6 +637,10 @@ impl<'a> Cx<'a> {
                     "bool" => self.bool_ty,
                     "str" => self.str_ty,
                     "unit" => self.unit,
+                    "Map" => {
+                        self.error(span, "`Map` requires type arguments");
+                        self.error
+                    }
                     _ => {
                         if let Some(index) =
                             self.chunk.structs.iter().position(|def| def.name == *name)
@@ -660,6 +685,11 @@ impl<'a> Cx<'a> {
                     let ok = self.lower_type(ok, span);
                     let err = self.lower_type(err, span);
                     self.result_ty(ok, err)
+                }
+                ("Map", [key, value]) => {
+                    let key = self.lower_type(key, span);
+                    let value = self.lower_type(value, span);
+                    self.map_ty(key, value)
                 }
                 _ => {
                     if let Some(applied) = self.apply_named(name, args, span) {
@@ -1502,7 +1532,122 @@ impl<'a> Cx<'a> {
                 let rows = self.array_ty(self.str_ty);
                 self.result_ty(rows, self.str_ty)
             }
+            Builtin::Split => {
+                self.expect_str_arg(args.first().copied(), span);
+                self.expect_str_arg(args.get(1).copied(), span);
+                self.array_ty(self.str_ty)
+            }
+            Builtin::Join => self.join_type(args, span),
+            Builtin::Contains => {
+                self.expect_str_arg(args.first().copied(), span);
+                self.expect_str_arg(args.get(1).copied(), span);
+                self.bool_ty
+            }
+            Builtin::Trim => {
+                self.expect_str_arg(args.first().copied(), span);
+                self.str_ty
+            }
+            Builtin::MapNew => {
+                let key = self.fresh();
+                let value = self.fresh();
+                self.map_ty(key, value)
+            }
+            Builtin::Insert => self.insert_type(args, span),
+            Builtin::Get => self.get_type(args, span),
+            Builtin::Keys => self.keys_type(args, span),
         }
+    }
+
+    fn join_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let Some(parts) = args.first().copied() else {
+            return self.error;
+        };
+        let parts_ty = self.eval_expr(parts, None);
+        match self.node(parts_ty) {
+            Node::Array(elem) => {
+                self.unify(elem, self.str_ty, span);
+            }
+            Node::Unbound => {
+                let array = self.array_ty(self.str_ty);
+                self.unify(parts_ty, array, span);
+            }
+            Node::Error => {}
+            _ => {
+                let name = self.render(parts_ty);
+                self.error(span, format!("type error: cannot join {name}"));
+            }
+        }
+        self.expect_str_arg(args.get(1).copied(), span);
+        self.str_ty
+    }
+
+    fn expect_map(&mut self, arg: ExprId, span: Span) -> Option<(u32, u32)> {
+        let ty = self.eval_expr(arg, None);
+        match self.node(ty) {
+            Node::Map(key, value) => Some((key, value)),
+            Node::Unbound => {
+                let key = self.fresh();
+                let value = self.fresh();
+                let map = self.map_ty(key, value);
+                self.unify(ty, map, span);
+                Some((key, value))
+            }
+            Node::Error => None,
+            _ => {
+                let name = self.render(ty);
+                self.error(span, format!("type error: cannot use {name} as a map"));
+                None
+            }
+        }
+    }
+
+    fn insert_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let Some(map) = args.first().copied() else {
+            return self.error;
+        };
+        let Some((key, value)) = self.expect_map(map, span) else {
+            for arg in args.iter().skip(1) {
+                self.eval_expr(*arg, None);
+            }
+            return self.error;
+        };
+        if let Some(key_arg) = args.get(1) {
+            self.eval_expr(*key_arg, Some(key));
+        }
+        if let Some(value_arg) = args.get(2) {
+            self.eval_expr(*value_arg, Some(value));
+        }
+        let key = self.find(key);
+        let value = self.find(value);
+        self.map_ty(key, value)
+    }
+
+    fn get_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let Some(map) = args.first().copied() else {
+            return self.error;
+        };
+        let Some((key, value)) = self.expect_map(map, span) else {
+            if let Some(key_arg) = args.get(1) {
+                self.eval_expr(*key_arg, None);
+            }
+            return self.error;
+        };
+        if let Some(key_arg) = args.get(1) {
+            self.eval_expr(*key_arg, Some(key));
+        }
+        let value = self.find(value);
+        self.option_ty(value)
+    }
+
+    fn keys_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let Some(map) = args.first().copied() else {
+            return self.error;
+        };
+        let Some((key, _)) = self.expect_map(map, span) else {
+            return self.error;
+        };
+        let key = self.find(key);
+        self.array_ty(key)
     }
 
     fn expect_str_arg(&mut self, arg: Option<ExprId>, span: Span) {
@@ -1653,6 +1798,11 @@ impl<'a> Cx<'a> {
                 let ok = self.subst_ty(ok, map);
                 let err = self.subst_ty(err, map);
                 self.result_ty(ok, err)
+            }
+            Node::Map(key, value) => {
+                let key = self.subst_ty(key, map);
+                let value = self.subst_ty(value, map);
+                self.map_ty(key, value)
             }
             Node::StructApp { index, args } => {
                 let args = args
@@ -2435,6 +2585,7 @@ fn comparable_value(node: &Node) -> bool {
             | Node::EnumApp { .. }
             | Node::Option(_)
             | Node::Result(_, _)
+            | Node::Map(_, _)
     )
 }
 
