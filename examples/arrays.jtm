@@ -1,0 +1,5 @@
+note Array literal and index assignment.
+hold a = list[2, 4, 6].
+redo a[1] = 9.
+show a[1].
+show a[0].

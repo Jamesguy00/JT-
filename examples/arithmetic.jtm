@@ -1,0 +1,7 @@
+note Arithmetic, precedence, and parentheses.
+hold a = 20.
+hold b = 22.
+show a + b.
+show a + b * 2.
+show (a + b) * 2.
+show 10 % 3.

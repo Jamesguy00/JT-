@@ -1,0 +1,306 @@
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+fn jtminus(args: &[&str], stdin: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jtminus"));
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command.spawn().expect("spawn jtminus");
+    if let Some(input) = stdin {
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input.as_bytes())
+            .expect("write stdin");
+    }
+    child.wait_with_output().expect("wait")
+}
+
+fn example(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).expect("utf-8")
+}
+
+#[test]
+fn runs_arithmetic_and_fibonacci() {
+    let arithmetic = jtminus(&["run", example("arithmetic.jtm").to_str().unwrap()], None);
+    assert!(arithmetic.status.success());
+    assert_eq!(text(&arithmetic.stdout), "42\n64\n84\n1\n");
+    assert!(text(&arithmetic.stderr).is_empty());
+
+    let fibonacci = jtminus(&["run", example("fibonacci.jtm").to_str().unwrap()], None);
+    assert!(fibonacci.status.success());
+    assert_eq!(text(&fibonacci.stdout), "55\n");
+}
+
+#[test]
+fn runs_words() {
+    let words = jtminus(&["run", example("words.jtm").to_str().unwrap()], None);
+    assert!(words.status.success(), "{}", text(&words.stderr));
+    assert_eq!(text(&words.stdout), "one two two\nyes\ngot of 2\n2\n");
+    assert!(text(&words.stderr).is_empty());
+}
+
+#[test]
+fn runs_files() {
+    let files = jtminus(&["run", example("files.jtm").to_str().unwrap()], None);
+    assert!(files.status.success(), "{}", text(&files.stderr));
+    assert_eq!(text(&files.stdout), "3\nmissing\n");
+    assert!(text(&files.stderr).is_empty());
+}
+
+#[test]
+fn runs_sieve() {
+    let sieve = jtminus(&["run", example("sieve.jtm").to_str().unwrap()], None);
+    assert!(sieve.status.success(), "{}", text(&sieve.stderr));
+    assert_eq!(text(&sieve.stdout), "10\n2\n29\n");
+    assert!(text(&sieve.stderr).is_empty());
+}
+
+#[test]
+fn runs_import() {
+    let imported = jtminus(&["run", example("import.jtm").to_str().unwrap()], None);
+    assert!(imported.status.success(), "{}", text(&imported.stderr));
+    assert_eq!(text(&imported.stdout), "36\n");
+    assert!(text(&imported.stderr).is_empty());
+}
+
+#[test]
+fn runs_shapes() {
+    let shapes = jtminus(&["run", example("shapes.jtm").to_str().unwrap()], None);
+    assert!(shapes.status.success());
+    assert_eq!(text(&shapes.stdout), "25\n9\n10\n");
+    assert!(text(&shapes.stderr).is_empty());
+}
+
+#[test]
+fn reports_division_by_zero_from_a_file() {
+    let output = jtminus(&["run", example("error.jtm").to_str().unwrap()], None);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("division by zero"));
+    assert!(stderr.contains("1 / 0"));
+    assert!(stderr.contains("^"));
+}
+
+#[test]
+fn reports_an_undefined_variable_with_a_snippet() {
+    let path = std::env::temp_dir().join("jtminus-undefined.jtm");
+    fs::write(&path, "show nope.").unwrap();
+    let output = jtminus(&["run", path.to_str().unwrap()], None);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("undefined variable `nope`"));
+    assert!(stderr.contains("show nope."));
+}
+
+#[test]
+fn repl_keeps_state_and_prompts_with_a_greater_than() {
+    let output = jtminus(
+        &[],
+        Some(
+            r#"1 + 2
+hold x = 10.
+x
+task add (a, b).
+  a + b
+.add
+add(20, 22)"#,
+        ),
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "> 3\n> > 10\n> > 42\n> ");
+    assert!(text(&output.stderr).is_empty());
+}
+
+#[test]
+fn repl_continues_after_a_syntax_error() {
+    let output = jtminus(&[], Some("hold =\n1 + 2\n"));
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "> > 3\n> ");
+    assert!(text(&output.stderr).contains("expected binding name"));
+}
+
+#[test]
+fn check_reports_a_type_error_without_running() {
+    let path = std::env::temp_dir().join(format!("jtminus-check-{}.jtm", std::process::id()));
+    fs::write(
+        &path,
+        r#"show 1.
+hold n: whole = yes."#,
+    )
+    .unwrap();
+    let output = jtminus(&["check", path.to_str().unwrap()], None);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("type error"));
+    assert!(text(&output.stdout).is_empty());
+    let words = jtminus(&["check", example("words.jtm").to_str().unwrap()], None);
+    assert!(words.status.success(), "{}", text(&words.stderr));
+    assert!(text(&words.stdout).is_empty());
+    assert!(text(&words.stderr).is_empty());
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn runs_tests_and_formats_a_file() {
+    let suite = jtminus(&["test", example("tests.jtm").to_str().unwrap()], None);
+    assert!(suite.status.success(), "{}", text(&suite.stderr));
+    assert_eq!(
+        text(&suite.stdout),
+        "ok test_add\nok test_trim\n2 passed, 0 failed\n"
+    );
+    let quiet = jtminus(&["run", example("tests.jtm").to_str().unwrap()], None);
+    assert!(quiet.status.success(), "{}", text(&quiet.stderr));
+    assert!(text(&quiet.stdout).is_empty());
+
+    let path =
+        std::env::temp_dir().join(format!("jtminus-failing-tests-{}.jtm", std::process::id()));
+    fs::write(
+        &path,
+        r#"task test_bad ().
+  assert(no).
+.test_bad
+task test_ok ().
+  assert(yes).
+.test_ok"#,
+    )
+    .unwrap();
+    let failing = jtminus(&["test", path.to_str().unwrap()], None);
+    assert_eq!(failing.status.code(), Some(1));
+    let stdout = text(&failing.stdout);
+    assert!(stdout.contains("fail test_bad"), "{stdout}");
+    assert!(stdout.contains("ok test_ok"), "{stdout}");
+    assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
+    assert!(text(&failing.stderr).contains("assertion failed"));
+
+    let messy = std::env::temp_dir().join(format!("jtminus-fmt-{}.jtm", std::process::id()));
+    fs::write(
+        &messy,
+        r#"note keep me
+hold n = 1 + 2 * 3.
+show n."#,
+    )
+    .unwrap();
+    let formatted = jtminus(&["fmt", messy.to_str().unwrap()], None);
+    assert!(formatted.status.success(), "{}", text(&formatted.stderr));
+    let body = fs::read_to_string(&messy).unwrap();
+    assert!(body.contains("note keep me"), "{body}");
+    assert!(body.contains("1 + 2 * 3"), "{body}");
+    let again = jtminus(&["fmt", messy.to_str().unwrap()], None);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(fs::read_to_string(&messy).unwrap(), body);
+    let ran = jtminus(&["run", messy.to_str().unwrap()], None);
+    assert!(ran.status.success(), "{}", text(&ran.stderr));
+    assert_eq!(text(&ran.stdout), "7\n");
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&messy);
+}
+
+fn lsp_frame(json: &str) -> String {
+    format!("Content-Length: {}\r\n\r\n{json}", json.len())
+}
+
+#[test]
+fn serves_diagnostics_over_lsp() {
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/bad.jtm","languageId":"jtminus","version":1,"text":"hold n: whole = yes.\n"}}}"#;
+    let hover = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"position":{"line":0,"character":16}}}"#;
+    let change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"contentChanges":[{"text":"hold n = 1.\n"}]}}"#;
+    let hover_clean = r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"position":{"line":0,"character":0}}}"#;
+    let shutdown = r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#;
+    let exit = r#"{"jsonrpc":"2.0","method":"exit"}"#;
+    let mut stdin = String::new();
+    for message in [init, open, hover, change, hover_clean, shutdown, exit] {
+        stdin.push_str(&lsp_frame(message));
+    }
+    let output = jtminus(&["lsp"], Some(&stdin));
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).is_empty());
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("\"textDocumentSync\":1"), "{stdout}");
+    assert!(stdout.contains("\"hoverProvider\":true"), "{stdout}");
+    assert!(
+        stdout.contains("textDocument/publishDiagnostics"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("type error"), "{stdout}");
+    assert!(stdout.contains("help:"), "{stdout}");
+    assert!(stdout.contains("\"id\":2"), "{stdout}");
+    assert!(
+        stdout.contains("\"contents\":{\"kind\":\"plaintext\",\"value\":\"type error"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"diagnostics\":[]"), "{stdout}");
+    assert!(stdout.contains("\"id\":4,\"result\":null"), "{stdout}");
+    assert!(stdout.contains("\"id\":3,\"result\":null"), "{stdout}");
+}
+
+#[test]
+fn runs_the_tiny_language() {
+    let tested = jtminus(&["test", example("tiny.jtm").to_str().unwrap()], None);
+    assert!(tested.status.success(), "{}", text(&tested.stderr));
+    let stdout = text(&tested.stdout);
+    assert!(stdout.contains("ok test_sample_file"), "{stdout}");
+    assert!(stdout.contains("14 passed, 0 failed"), "{stdout}");
+    let ran = jtminus(&["run", example("tiny_run.jtm").to_str().unwrap()], None);
+    assert!(ran.status.success(), "{}", text(&ran.stderr));
+    assert_eq!(text(&ran.stdout), "64\n");
+    let quiet = jtminus(&["run", example("tiny.jtm").to_str().unwrap()], None);
+    assert!(quiet.status.success(), "{}", text(&quiet.stderr));
+    assert!(text(&quiet.stdout).is_empty());
+}
+
+#[test]
+fn reports_version_update_and_uninstall() {
+    let version = jtminus(&["--version"], None);
+    assert!(version.status.success(), "{}", text(&version.stderr));
+    assert_eq!(text(&version.stdout), "jtminus 0.1.0\n");
+
+    let mut update = Command::new(env!("CARGO_BIN_EXE_jtminus"));
+    let update = update
+        .arg("update")
+        .env("JTMINUS_UPDATE_DRY_RUN", "1")
+        .output()
+        .expect("update");
+    assert!(update.status.success(), "{}", text(&update.stderr));
+    let update_out = text(&update.stdout);
+    assert!(
+        update_out.contains("https://raw.githubusercontent.com/Jamesguy00/JT-/main/install.sh"),
+        "{update_out}"
+    );
+
+    let path = std::env::temp_dir().join(format!("jtminus-uninstall-{}", std::process::id()));
+    fs::write(&path, b"not-the-real-binary").unwrap();
+    let removed = Command::new(env!("CARGO_BIN_EXE_jtminus"))
+        .arg("uninstall")
+        .env("JTMINUS_UNINSTALL_PATH", &path)
+        .output()
+        .expect("uninstall");
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(
+        text(&removed.stdout).contains("Removed "),
+        "{}",
+        text(&removed.stdout)
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn rejects_unknown_arguments() {
+    let output = jtminus(&["nope"], None);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains("usage: jtminus run <file.jtm>"));
+}

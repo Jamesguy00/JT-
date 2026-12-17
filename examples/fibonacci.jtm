@@ -1,0 +1,9 @@
+note Recursive Fibonacci.
+task fib (n).
+  ask n <= 1.
+    n.
+  else.
+    fib(n - 1) + fib(n - 2).
+  .ask
+.fib
+show fib(10).

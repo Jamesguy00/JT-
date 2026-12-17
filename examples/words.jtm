@@ -1,0 +1,18 @@
+hold parts = split(trim("  one,two,two  "), ",").
+show join(parts, " ").
+show contains("hello", "ell").
+hold counts: table of text to whole = table[].
+each word in parts.
+  pick get(counts, word).
+    case got of n.
+do.
+  redo counts = put(counts, word, n + 1).
+.do
+    case miss.
+do.
+  redo counts = put(counts, word, 1).
+.do
+  .pick
+.each
+show get(counts, "two").
+show len(keys(counts)).
