@@ -27,6 +27,10 @@ class Jtminus < Formula
   end
 
   on_linux do
+    on_arm do
+      url "https://github.com/Jamesguy00/JT-/releases/download/v#{version}/jtminus-v#{version}-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    end
     on_intel do
       url "https://github.com/Jamesguy00/JT-/releases/download/v#{version}/jtminus-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "0000000000000000000000000000000000000000000000000000000000000000"

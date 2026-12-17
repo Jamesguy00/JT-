@@ -16,15 +16,20 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Bytecode VM. `jtminus run`, the REPL, and `jtminus test` execute compiled bytecode. Differential tests compare it with the tree walk on every example and on the 64-frame limit.
 - [x] Language server. `jtminus lsp` speaks JSON-RPC on standard input. It publishes the diagnostics from `jtminus check`, including the `help:` line, and answers hover on an error.
 - [x] A hosted language. `examples/tiny.jtm` interprets numbers, `+ - * /`, parentheses, names, `let`, and `//` comments. Names are a `Map`. `examples/tiny_run.jtm` reads `examples/sample.tiny` and prints `64`. `jtminus test examples/tiny.jtm` runs the suite.
+- [x] Install without Rust. `install.sh` checks `SHA256SUMS` and installs to `/usr/local/bin` or `~/.local/bin`. A version tag builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64. `Formula/jtminus.rb` is the Homebrew tap. `jtminus --version`, `jtminus update`, and `jtminus uninstall` are commands. `LICENSE` is MIT. `.github/workflows/ci.yml` checks format, clippy, and tests on macOS and Linux.
 
-That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, and a second language written in JT-. The JT- compiler itself is still the Rust code in this repository.
+That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, and an installer. The JT- compiler itself is still the Rust code in this repository. macOS builds are not signed or notarized.
 
 ## Still to build
 
-Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`.
+Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`. Phase 0 is done when a new Mac user can install `jtminus` with one command, run `jtminus --version`, and every item in this list is done.
 
-1. **Self-host the JT- compiler.** A program written in JT- that reads JT- source. `examples/tiny.jtm` is the first language hosted here. It implements a smaller language, and the JT- compiler remains the Rust crates.
-2. **Depth for everyday programs.** Named functions and methods as values. String ordering. Map literals and `for` over a map. Imports that are more than a relative path, with argument types checked across files. Completion and go to definition in `jtminus lsp`.
+1. **Everyday language gaps.** Named functions and methods as values. Closures with their own type parameters. Ordering for strings. Map literals and `for` over a map. Import paths beyond one relative file, with argument types checked across imports. Completion and go to definition in `jtminus lsp`.
+2. **Core language.** Traits, generic constraints, iterators, modules with visibility, a custom error type, and the number, mutability, memory, and macro decisions written in `SPEC.md` and `DECISIONS.md`.
+3. **Standard library, tooling, performance, and the learner book.**
+4. **Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
+5. **Self-host the JT- compiler.** A program written in JT- that reads JT- source, checked against the Rust engine. `examples/tiny.jtm` is the first hosted language. The compiler remains the Rust crates until that proof passes.
+6. **A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
 
 ## Design decisions
 

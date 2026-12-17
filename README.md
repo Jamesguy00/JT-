@@ -30,7 +30,22 @@ jtminus
 
 The prompt is `> `. With no arguments, `jtminus` reads one entry at a time and prints a value that is not `()`.
 
-The installer downloads a release binary for macOS arm64, macOS x86_64, or Linux x86_64, checks `SHA256SUMS`, and copies `jtminus` to `/usr/local/bin` when that directory is writable. Otherwise it uses `~/.local/bin` and prints the `export PATH=...` line to add. Pin a release with `JTMINUS_TAG=v0.1.0`.
+Check the installed build:
+
+```bash
+jtminus --version
+```
+
+The installer downloads a release binary for macOS arm64, macOS x86_64, Linux x86_64, or Linux arm64, checks `SHA256SUMS`, and copies `jtminus` to `/usr/local/bin` when that directory is writable. Otherwise it uses `~/.local/bin` and prints the `export PATH=...` line to add. Pin a release with `JTMINUS_TAG=v0.4.0`. Install again, or run `jtminus update`, to move to a newer release.
+
+```bash
+jtminus update
+jtminus uninstall
+```
+
+`jtminus uninstall` removes the binary when it is `~/.local/bin/jtminus` or `/usr/local/bin/jtminus`. From any other path it prints the `rm` command and leaves the file in place. The same two `rm` commands are the manual uninstall.
+
+Windows builds are on the release page as `jtminus-<tag>-x86_64-pc-windows-msvc.tar.gz`, which contains `jtminus.exe`. macOS Gatekeeper can still warn until a release is signed with an Apple certificate. That certificate is not in this repository.
 
 ### Homebrew
 
@@ -51,7 +66,7 @@ cargo install --path crates/jtminus-cli
 
 That builds the `jtminus` binary and installs it with Cargo. Use it on a machine that has no published build, or before the first release tag exists.
 
-The one-line installer and Homebrew download assets from a GitHub Release. Those assets exist after this branch is on `main` and a version tag such as `v0.1.0` or `v0.4.0` has been pushed. The tag starts `.github/workflows/release.yml`, which builds the three binaries, uploads the tarballs and `SHA256SUMS`, and records the checksums in `Formula/jtminus.rb` on `main`.
+The one-line installer and Homebrew download assets from a GitHub Release. Those assets exist after this branch is on `main` and a version tag such as `v0.4.0` has been pushed. The tag starts `.github/workflows/release.yml`, which builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64, uploads the tarballs and `SHA256SUMS`, and records the checksums in `Formula/jtminus.rb` on `main`. `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` on macOS and Linux. This repository is MIT licensed. See `LICENSE`.
 
 `SPEC.md` describes what runs today. `ROADMAP.md` lists what is done and what is still to build.
 

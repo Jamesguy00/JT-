@@ -18,10 +18,8 @@ JTMINUS_LIB=1
 [ "$(target_for Darwin x86_64)" = "x86_64-apple-darwin" ]
 [ "$(target_for Linux x86_64)" = "x86_64-unknown-linux-gnu" ]
 [ "$(target_for Linux amd64)" = "x86_64-unknown-linux-gnu" ]
-if target_for Linux aarch64 >/dev/null 2>&1; then
-  echo "Linux arm64 should not have a published target" >&2
-  exit 1
-fi
+[ "$(target_for Linux aarch64)" = "aarch64-unknown-linux-gnu" ]
+[ "$(target_for Linux arm64)" = "aarch64-unknown-linux-gnu" ]
 if target_for Windows x86_64 >/dev/null 2>&1; then
   echo "Windows should not have a published target" >&2
   exit 1
@@ -47,6 +45,7 @@ release="${work}/release"
 sh scripts/package-release.sh v0.1.0 x86_64-unknown-linux-gnu "$stub_bin" "$release"
 sh scripts/package-release.sh v0.1.0 aarch64-apple-darwin "$stub_bin" "$release"
 sh scripts/package-release.sh v0.1.0 x86_64-apple-darwin "$stub_bin" "$release"
+sh scripts/package-release.sh v0.1.0 aarch64-unknown-linux-gnu "$stub_bin" "$release"
 (
   cd "$release"
   sha256sum jtminus-*.tar.gz | sort > SHA256SUMS
@@ -123,9 +122,11 @@ grep -q 'version "0.4.0"' "$formula"
 arm=$(awk '$2 ~ /aarch64-apple-darwin/ { print $1; exit }' "${release}/SHA256SUMS")
 intel=$(awk '$2 ~ /x86_64-apple-darwin/ && $2 !~ /unknown-linux/ { print $1; exit }' "${release}/SHA256SUMS")
 linux=$(awk '$2 ~ /x86_64-unknown-linux-gnu/ { print $1; exit }' "${release}/SHA256SUMS")
+linux_arm=$(awk '$2 ~ /aarch64-unknown-linux-gnu/ { print $1; exit }' "${release}/SHA256SUMS")
 grep -q "sha256 \"${arm}\"" "$formula"
 grep -q "sha256 \"${intel}\"" "$formula"
 grep -q "sha256 \"${linux}\"" "$formula"
+grep -q "sha256 \"${linux_arm}\"" "$formula"
 if grep -q '0000000000000000000000000000000000000000000000000000000000000000' "$formula"; then
   echo "placeholder checksums were left in the formula" >&2
   exit 1

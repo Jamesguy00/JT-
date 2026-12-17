@@ -39,7 +39,9 @@ BEGIN {
     hash = parts[1]
     name = parts[2]
     sub(/^\*/, "", name)
-    if (name ~ /aarch64-apple-darwin/) {
+    if (name ~ /aarch64-unknown-linux-gnu/) {
+      hashes["aarch64-unknown-linux-gnu"] = hash
+    } else if (name ~ /aarch64-apple-darwin/) {
       hashes["aarch64-apple-darwin"] = hash
     } else if (name ~ /x86_64-unknown-linux-gnu/) {
       hashes["x86_64-unknown-linux-gnu"] = hash
@@ -74,7 +76,9 @@ pending != "" && $0 ~ /sha256 "/ {
 }
 {
   print
-  if ($0 ~ /aarch64-apple-darwin/) {
+  if ($0 ~ /aarch64-unknown-linux-gnu/) {
+    pending = "aarch64-unknown-linux-gnu"
+  } else if ($0 ~ /aarch64-apple-darwin/) {
     pending = "aarch64-apple-darwin"
   } else if ($0 ~ /x86_64-unknown-linux-gnu/) {
     pending = "x86_64-unknown-linux-gnu"
@@ -93,8 +97,8 @@ END {
       fail("formula has no URL for " target)
     }
   }
-  if (n < 3) {
-    fail("SHA256SUMS needs the macOS arm64, macOS x86_64, and Linux x86_64 archives")
+  if (n < 4) {
+    fail("SHA256SUMS needs the macOS arm64, macOS x86_64, Linux x86_64, and Linux arm64 archives")
   }
 }
 ' "$formula" > "$tmp"

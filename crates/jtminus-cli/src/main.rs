@@ -1,13 +1,15 @@
 //! `jtminus` runs, type-checks, tests, or formats a `.jtm` file, serves a
-//! language server, or starts a REPL.
+//! language server, or starts a REPL. `jtminus --version` prints the version.
+//! `jtminus update` reinstalls the latest release. `jtminus uninstall` removes
+//! a copy installed under `~/.local/bin` or `/usr/local/bin`.
 
 #![forbid(unsafe_code)]
 
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
-use std::path::Path;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 
 use jtminus_eval::{Output, Session, Value};
 use jtminus_syntax::{format_source, render, Diagnostic};
@@ -23,6 +25,9 @@ fn main() -> ExitCode {
         Some("test") => test_command(args.next(), args.next()),
         Some("fmt") => fmt_command(args.next(), args.next()),
         Some("lsp") => lsp_command(args.next()),
+        Some("--version") | Some("-V") | Some("version") => version_command(),
+        Some("update") => update_command(),
+        Some("uninstall") => uninstall_command(),
         Some("--help") | Some("-h") => {
             usage();
             ExitCode::SUCCESS
@@ -32,6 +37,74 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn version_command() -> ExitCode {
+    println!("jtminus {}", env!("CARGO_PKG_VERSION"));
+    ExitCode::SUCCESS
+}
+
+fn update_command() -> ExitCode {
+    let script = "curl -fsSL https://raw.githubusercontent.com/Jamesguy00/JT-/main/install.sh | sh";
+    println!("Update jtminus from the latest GitHub Release:");
+    println!("  {script}");
+    if env::var("JTMINUS_UPDATE_DRY_RUN").ok().as_deref() == Some("1") {
+        return ExitCode::SUCCESS;
+    }
+    match Command::new("sh").arg("-c").arg(script).status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)),
+        Err(error) => {
+            eprintln!("could not run the installer: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn uninstall_command() -> ExitCode {
+    let override_path = env::var("JTMINUS_UNINSTALL_PATH").ok();
+    let path = if let Some(custom) = override_path.clone() {
+        PathBuf::from(custom)
+    } else {
+        match env::current_exe() {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!("could not find jtminus: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    };
+    if override_path.is_none() && !installed_location(&path) {
+        println!("jtminus is at {}", path.display());
+        println!("Remove that file to uninstall:");
+        println!("  rm {}", path.display());
+        println!("A copy from the installer is usually one of:");
+        println!("  rm \"$HOME/.local/bin/jtminus\"");
+        println!("  rm /usr/local/bin/jtminus");
+        return ExitCode::SUCCESS;
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => {
+            println!("Removed {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("could not remove {}: {error}", path.display());
+            eprintln!("Remove it by hand:");
+            eprintln!("  rm {}", path.display());
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn installed_location(path: &Path) -> bool {
+    if path == Path::new("/usr/local/bin/jtminus") {
+        return true;
+    }
+    let Ok(home) = env::var("HOME") else {
+        return false;
+    };
+    path == PathBuf::from(home).join(".local/bin/jtminus")
 }
 
 fn file_command(path: Option<String>, extra: Option<String>, execute: bool) -> ExitCode {
@@ -56,6 +129,9 @@ fn usage() {
     eprintln!("       jtminus test <file.jtm>");
     eprintln!("       jtminus fmt <file.jtm>");
     eprintln!("       jtminus lsp");
+    eprintln!("       jtminus --version");
+    eprintln!("       jtminus update");
+    eprintln!("       jtminus uninstall");
 }
 
 fn lsp_command(extra: Option<String>) -> ExitCode {

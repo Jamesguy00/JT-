@@ -5,7 +5,9 @@
 #
 # The script downloads the latest GitHub Release for this machine, checks it
 # against SHA256SUMS, and copies jtminus onto PATH. macOS arm64, macOS x86_64,
-# and Linux x86_64 are published. Set JTMINUS_TAG=v0.1.0 to pin a release.
+# Linux x86_64, and Linux arm64 are published. Windows builds are on the
+# release page as a tarball containing jtminus.exe. Set JTMINUS_TAG=v0.1.0 to
+# pin a release.
 # Set JTMINUS_INSTALL_DIR to choose the directory. The default is /usr/local/bin
 # when that directory is writable, and ~/.local/bin otherwise.
 
@@ -27,6 +29,7 @@ target_for() {
     Linux)
       case "$machine" in
         x86_64 | amd64) printf '%s\n' "x86_64-unknown-linux-gnu" ;;
+        aarch64 | arm64) printf '%s\n' "aarch64-unknown-linux-gnu" ;;
         *) return 1 ;;
       esac
       ;;
@@ -152,8 +155,9 @@ main() {
   os=$(uname -s)
   machine=$(uname -m)
   if ! target=$(target_for "$os" "$machine"); then
-    echo "This installer has builds for macOS arm64, macOS x86_64, and Linux x86_64." >&2
+    echo "This installer has builds for macOS arm64, macOS x86_64, Linux x86_64, and Linux arm64." >&2
     echo "This machine is ${os} ${machine}." >&2
+    echo "Windows builds are tarballs named jtminus-<tag>-x86_64-pc-windows-msvc.tar.gz on the release page." >&2
     exit 1
   fi
   tag=$(resolve_tag)

@@ -30,8 +30,12 @@ fi
 name="jtminus-${tag}-${target}.tar.gz"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp "$binary" "$stage/jtminus"
-chmod +x "$stage/jtminus"
+case "$binary" in
+  *.exe) packed=jtminus.exe ;;
+  *) packed=jtminus ;;
+esac
+cp "$binary" "$stage/$packed"
+chmod +x "$stage/$packed" || true
 mkdir -p "$outdir"
-tar -C "$stage" -czf "${outdir}/${name}" jtminus
+tar -C "$stage" -czf "${outdir}/${name}" "$packed"
 echo "${outdir}/${name}"

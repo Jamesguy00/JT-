@@ -240,6 +240,41 @@ fn runs_the_tiny_language() {
 }
 
 #[test]
+fn reports_version_update_and_uninstall() {
+    let version = jtminus(&["--version"], None);
+    assert!(version.status.success(), "{}", text(&version.stderr));
+    assert_eq!(text(&version.stdout), "jtminus 0.1.0\n");
+
+    let mut update = Command::new(env!("CARGO_BIN_EXE_jtminus"));
+    let update = update
+        .arg("update")
+        .env("JTMINUS_UPDATE_DRY_RUN", "1")
+        .output()
+        .expect("update");
+    assert!(update.status.success(), "{}", text(&update.stderr));
+    let update_out = text(&update.stdout);
+    assert!(
+        update_out.contains("https://raw.githubusercontent.com/Jamesguy00/JT-/main/install.sh"),
+        "{update_out}"
+    );
+
+    let path = std::env::temp_dir().join(format!("jtminus-uninstall-{}", std::process::id()));
+    fs::write(&path, b"not-the-real-binary").unwrap();
+    let removed = Command::new(env!("CARGO_BIN_EXE_jtminus"))
+        .arg("uninstall")
+        .env("JTMINUS_UNINSTALL_PATH", &path)
+        .output()
+        .expect("uninstall");
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(
+        text(&removed.stdout).contains("Removed "),
+        "{}",
+        text(&removed.stdout)
+    );
+    assert!(!path.exists());
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

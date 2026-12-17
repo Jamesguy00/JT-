@@ -21,10 +21,19 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            bin: jtminus
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            bin: jtminus
           - os: macos-latest
             target: aarch64-apple-darwin
+            bin: jtminus
           - os: macos-latest
             target: x86_64-apple-darwin
+            bin: jtminus
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: jtminus.exe
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -34,11 +43,21 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Install aarch64 linker
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p jtminus-cli
+        shell: bash
+        run: |
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          fi
+          cargo build --release --locked --target "${{ matrix.target }}" -p jtminus-cli
 
       - name: Package
-        run: sh scripts/package-release.sh "${GITHUB_REF_NAME}" "${{ matrix.target }}" "target/${{ matrix.target }}/release/jtminus" dist
+        shell: bash
+        run: sh scripts/package-release.sh "${GITHUB_REF_NAME}" "${{ matrix.target }}" "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist
 
       - name: Upload archive
         uses: actions/upload-artifact@v7
