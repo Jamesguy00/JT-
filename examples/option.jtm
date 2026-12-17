@@ -1,0 +1,11 @@
+fn first(items: [int]) -> Option<int> {
+  if items == [] { None } else { Some(items[0]) }
+}
+match first([4, 5]) {
+  Some(n) => print(n),
+  None => print(0),
+}
+match first([]) {
+  Some(n) => print(n),
+  None => print(0),
+}

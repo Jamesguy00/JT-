@@ -1,6 +1,6 @@
 # JT- language specification
 
-This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.2 is current. `ROADMAP.md` lists what comes next.
+This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.3 is current. `ROADMAP.md` lists what comes next.
 
 ## Source
 
@@ -19,7 +19,7 @@ string  = '"' { string-piece } '"'
 
 A string piece is an escape (`\n`, `\t`, `\"`, `\\`), a literal character other than `"`, `\`, or newline, a doubled brace (`{{` or `}}`), or an interpolation `{ expr }`. The expression inside braces uses the expression grammar, including nested strings. An unknown escape, a raw newline, or an unclosed quote is an error. An integer that does not fit in `i64` is an error. `1.` is not a float. `1..2` is an integer, `..`, and an integer.
 
-Keywords: `fn`, `let`, `return`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `true`, `false`.
+Keywords: `fn`, `let`, `return`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `struct`, `enum`, `match`, `true`, `false`.
 
 ## Types
 
@@ -30,11 +30,11 @@ type = "fn" "(" [type {"," type}] ")" "->" type
      | "(" type ")"
 ```
 
-`range` is the type of `start..end`. It is not written as an annotation. Annotations are optional. A `let` without a type takes the type of its initializer. A parameter or result without a type is inferred from the function body and from call sites. Every function is declared before its body is checked, so recursion type-checks. A type variable that is still free at the end of the chunk becomes `unit`, except the element type of an empty array, which is the error `cannot infer element type`. An unknown annotation name is `unknown type`.
+`range` is the type of `start..end`. It is not written as an annotation. `Option<T>` and `Result<T, E>` are built in. A struct or enum name is a type after it is declared. Annotations are optional. A `let` without a type takes the type of its initializer. A parameter or result without a type is inferred from the function body and from call sites. Every function is declared before its body is checked, so recursion type-checks. A type variable that is still free at the end of the chunk becomes `unit`, except the element type of an empty array, which is the error `cannot infer element type`. An unknown annotation name is `unknown type`.
 
 `print` accepts one value of any type and returns `unit`.
 
-Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a float. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type and accept `int`, `float`, `bool`, `str`, and `unit`. `&&` and `||` require `bool`. `+` also concatenates two strings.
+Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a float. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type. They accept `int`, `float`, `bool`, `str`, `unit`, arrays, structs, enums, `Option`, and `Result`. `&&` and `||` require `bool`. `+` also concatenates two strings.
 
 An `if` with `else` has the type of both branches, which must match. An `if` without `else` has type `unit`, and its then-branch must have type `unit`. A block's type is its trailing expression, or `unit`. `while` requires a `bool` condition. `for` accepts an array (the binding is the element), a string (the binding is `str`), or a range (the binding is `int`).
 
@@ -76,6 +76,28 @@ return expr;
 An lvalue is a name followed by zero or more `[expr]` indexes. Only array indexes may be assigned. `break` and `continue` are valid inside the body of a `while` or `for`, including nested blocks, and not inside a function declared there. `for` binds its name for the body only. The iterator is resolved outside that binding. `let` resolves its initializer before the new name is bound. A second binding of the same name in one block is an error. An inner block may shadow an outer name.
 
 `if expr { block } else { block }` and `else if` are expressions. A block may end in an expression, which is its value. `if` and block expressions may omit a semicolon when another statement follows. Other expression statements need a semicolon unless they are the value of the enclosing block or program.
+
+## Structs, enums, and match
+
+```
+struct Name { field: type, ... fn method(self, ...) -> type { block } }
+enum Name { Variant, Variant(type, ...), }
+```
+
+A struct value is `Name { field: expr, shorthand }`. A field is `value.field`, and a method call is `value.method(args)`. `self` is the receiver and is passed by value. Assigning `value.field = expr` updates that field. A field and a method cannot share a name.
+
+An enum value is `Name::Variant` or `Name::Variant(args)`. `Some(value)`, `None`, `Ok(value)`, and `Err(value)` build `Option` and `Result`.
+
+```
+match expr {
+  pattern if expr => expr,
+  pattern => expr,
+}
+```
+
+Patterns are `_`, a binding, a literal, `Name::Variant(patterns)`, `Some` / `None` / `Ok` / `Err`, and `Name { field, field: pattern }`. A guard that is not true tries the next arm. An unguarded `_` or binding covers every remaining value. Otherwise every variant of an enum, `Option`, or `Result` must be covered, and `bool` must cover `true` and `false`. A missing case is `non-exhaustive match`.
+
+`expr?` unwraps `Some` or `Ok`. `None` or `Err` returns from the enclosing function. The function must return `Option` or `Result`, and a `Result` error type must match.
 
 ## Functions
 

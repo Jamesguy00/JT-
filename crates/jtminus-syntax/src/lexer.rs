@@ -32,6 +32,10 @@ pub(crate) fn lex_range(source: &str, start: usize, end: usize) -> Result<Vec<To
             b'}' => push(&mut tokens, TokenKind::RBrace, &mut index),
             b',' => push(&mut tokens, TokenKind::Comma, &mut index),
             b';' => push(&mut tokens, TokenKind::Semicolon, &mut index),
+            b':' if peek(bytes, index + 1, end) == Some(b':') => {
+                tokens.push(token(TokenKind::ColonColon, token_start, index + 2));
+                index += 2;
+            }
             b':' => push(&mut tokens, TokenKind::Colon, &mut index),
             b'+' => push(&mut tokens, TokenKind::Plus, &mut index),
             b'*' => push(&mut tokens, TokenKind::Star, &mut index),
@@ -46,6 +50,10 @@ pub(crate) fn lex_range(source: &str, start: usize, end: usize) -> Result<Vec<To
                 tokens.push(token(TokenKind::DotDot, token_start, index + 2));
                 index += 2;
             }
+            b'.' if dot_starts_field(bytes, index, end) => {
+                push(&mut tokens, TokenKind::Dot, &mut index);
+            }
+            b'?' => push(&mut tokens, TokenKind::Question, &mut index),
             b'=' if peek(bytes, index + 1, end) == Some(b'=') => {
                 tokens.push(token(TokenKind::EqEq, token_start, index + 2));
                 index += 2;
@@ -100,6 +108,15 @@ fn token(kind: TokenKind, start: usize, end: usize) -> Token {
         kind,
         span: Span::new(start as u32, end as u32),
     }
+}
+
+/// `.` starts a field when an identifier follows, ignoring spaces and newlines.
+fn dot_starts_field(bytes: &[u8], dot: usize, end: usize) -> bool {
+    let mut look = dot + 1;
+    while look < end && matches!(bytes[look], b' ' | b'\t' | b'\r' | b'\n') {
+        look += 1;
+    }
+    matches!(bytes.get(look), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
 }
 
 fn peek(bytes: &[u8], index: usize, end: usize) -> Option<u8> {
@@ -475,6 +492,29 @@ mod tests {
                 TokenKind::Colon,
                 TokenKind::LBracket,
                 TokenKind::RBracket,
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn lexes_dot_coloncolon_question_and_adt_keywords() {
+        let tokens = lex("struct enum match p.x Shape::Dot x?").unwrap();
+        let kinds: Vec<_> = tokens.into_iter().map(|token| token.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TokenKind::Struct,
+                TokenKind::Enum,
+                TokenKind::Match,
+                TokenKind::Ident("p".to_string()),
+                TokenKind::Dot,
+                TokenKind::Ident("x".to_string()),
+                TokenKind::Ident("Shape".to_string()),
+                TokenKind::ColonColon,
+                TokenKind::Ident("Dot".to_string()),
+                TokenKind::Ident("x".to_string()),
+                TokenKind::Question,
                 TokenKind::Eof,
             ]
         );

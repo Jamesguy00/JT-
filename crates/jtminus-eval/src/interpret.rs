@@ -5,8 +5,8 @@
 //! `if` expressions. A function that sees either one reports a runtime error.
 
 use jtminus_resolve::{
-    Callee, ExprId, ExprKind, Hir, InterpPart, LValue, Place, ResolvedChunk, ResolvedFunction,
-    StmtId, StmtKind,
+    Adt, Callee, EnumDef, ExprId, ExprKind, Hir, InterpPart, LValue, MatchArm, Pattern, Place,
+    ResolvedChunk, ResolvedFunction, StmtId, StmtKind, StructDef,
 };
 use jtminus_syntax::{BinaryOp, Span, UnaryOp};
 
@@ -44,6 +44,8 @@ impl Backend for TreeWalk {
     ) -> Result<Value, RuntimeError> {
         let mut vm = Vm {
             functions: &session.functions,
+            structs: &chunk.structs,
+            enums: &chunk.enums,
             top: &chunk.top,
             globals: &mut session.globals,
             output: &mut session.output,
@@ -75,10 +77,18 @@ impl From<RuntimeError> for Early {
 enum Which {
     Top,
     Func(usize),
+    Method { struct_index: usize, method: usize },
+}
+
+enum Step {
+    Index(i64),
+    Field(u32),
 }
 
 struct Vm<'a> {
     functions: &'a [ResolvedFunction],
+    structs: &'a [StructDef],
+    enums: &'a [EnumDef],
     top: &'a Hir,
     globals: &'a mut Vec<Value>,
     output: &'a mut Output,
@@ -270,14 +280,19 @@ impl Vm<'_> {
                     None => Ok(Value::Unit),
                 }
             }
-            ExprKind::StructLit { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::MethodCall { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Try(_) => {
-                Err(type_error(span, "struct, enum, and match are not evaluated yet").into())
+            ExprKind::StructLit { index, fields } => self.struct_lit(which, index, &fields),
+            ExprKind::Field { target, index } => self.read_field(which, target, index, span),
+            ExprKind::Construct { adt, variant, args } => {
+                self.construct(which, adt, variant, &args)
             }
+            ExprKind::MethodCall {
+                receiver,
+                struct_index,
+                method,
+                args,
+            } => self.method_call(which, receiver, struct_index, method, &args, span),
+            ExprKind::Match { scrutinee, arms } => self.match_expr(which, scrutinee, &arms, span),
+            ExprKind::Try(inner) => self.try_value(which, inner, span),
         }
     }
 
@@ -583,15 +598,12 @@ impl Vm<'_> {
                 self.set_place(*place, value);
                 Ok(())
             }
-            LValue::Index { .. } => {
-                let (place, path) = self.flatten_lvalue(which, target)?;
+            LValue::Index { .. } | LValue::Field { .. } => {
+                let (place, path) = self.flatten_lvalue(which, target, span)?;
                 let mut root = self.get_place(place);
                 self.write_path(&mut root, &path, value, span)?;
                 self.set_place(place, root);
                 Ok(())
-            }
-            LValue::Field { .. } => {
-                Err(type_error(span, "field assignment is not evaluated yet").into())
             }
         }
     }
@@ -601,16 +613,20 @@ impl Vm<'_> {
         &mut self,
         which: Which,
         target: &LValue,
-    ) -> Result<(Place, Vec<Value>), Early> {
+        span: Span,
+    ) -> Result<(Place, Vec<Step>), Early> {
         match target {
             LValue::Place(place) => Ok((*place, Vec::new())),
             LValue::Index { target, index } => {
-                let (place, mut path) = self.flatten_lvalue(which, target)?;
-                path.push(self.eval(which, *index)?);
+                let (place, mut path) = self.flatten_lvalue(which, target, span)?;
+                let index = expect_index(&self.eval(which, *index)?, span)?;
+                path.push(Step::Index(index));
                 Ok((place, path))
             }
-            LValue::Field { .. } => {
-                Err(type_error(Span::new(0, 0), "field assignment is not evaluated yet").into())
+            LValue::Field { target, index } => {
+                let (place, mut path) = self.flatten_lvalue(which, target, span)?;
+                path.push(Step::Field(*index));
+                Ok((place, path))
             }
         }
     }
@@ -618,29 +634,52 @@ impl Vm<'_> {
     fn write_path(
         &self,
         container: &mut Value,
-        indexes: &[Value],
+        steps: &[Step],
         value: Value,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        let Some((index, rest)) = indexes.split_first() else {
+        let Some((step, rest)) = steps.split_first() else {
             return Ok(());
         };
-        let index = expect_index(index, span)?;
-        let items = match container {
-            Value::Array(items) => items,
-            other => {
-                return Err(type_error(
-                    span,
-                    format!("cannot assign to an index of {}", other.type_name()),
-                ));
+        match step {
+            Step::Index(index) => {
+                let items = match container {
+                    Value::Array(items) => items,
+                    other => {
+                        return Err(type_error(
+                            span,
+                            format!("cannot assign to an index of {}", other.type_name()),
+                        ));
+                    }
+                };
+                let slot = offset(*index, items.len(), false, span)?;
+                if rest.is_empty() {
+                    items[slot] = value;
+                    Ok(())
+                } else {
+                    self.write_path(&mut items[slot], rest, value, span)
+                }
             }
-        };
-        let slot = offset(index, items.len(), false, span)?;
-        if rest.is_empty() {
-            items[slot] = value;
-            Ok(())
-        } else {
-            self.write_path(&mut items[slot], rest, value, span)
+            Step::Field(index) => {
+                let fields = match container {
+                    Value::Struct { fields, .. } => fields,
+                    other => {
+                        return Err(type_error(
+                            span,
+                            format!("cannot assign to a field of {}", other.type_name()),
+                        ));
+                    }
+                };
+                let Some(field) = fields.get_mut(*index as usize) else {
+                    return Err(type_error(span, "unknown field"));
+                };
+                if rest.is_empty() {
+                    field.1 = value;
+                    Ok(())
+                } else {
+                    self.write_path(&mut field.1, rest, value, span)
+                }
+            }
         }
     }
 
@@ -671,20 +710,296 @@ impl Vm<'_> {
         }
     }
 
+    fn active_hir(&self, which: Which) -> &Hir {
+        match which {
+            Which::Top => self.top,
+            Which::Func(index) => &self.functions[index].hir,
+            Which::Method {
+                struct_index,
+                method,
+            } => &self.structs[struct_index].methods[method].hir,
+        }
+    }
+
     fn expr(&self, which: Which, id: ExprId) -> (ExprKind, Span) {
-        let expr = match which {
-            Which::Top => self.top.expr(id),
-            Which::Func(index) => self.functions[index].hir.expr(id),
-        };
+        let expr = self.active_hir(which).expr(id);
         (expr.kind.clone(), expr.span)
     }
 
     fn stmt(&self, which: Which, id: StmtId) -> (StmtKind, Span) {
-        let stmt = match which {
-            Which::Top => self.top.stmt(id),
-            Which::Func(index) => self.functions[index].hir.stmt(id),
-        };
+        let stmt = self.active_hir(which).stmt(id);
         (stmt.kind.clone(), stmt.span)
+    }
+
+    fn struct_lit(&mut self, which: Which, index: u32, fields: &[ExprId]) -> Result<Value, Early> {
+        let name = self.structs[index as usize].name.clone();
+        let field_names: Vec<String> = self.structs[index as usize]
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect();
+        let mut values = Vec::with_capacity(fields.len());
+        for (expr, field) in fields.iter().zip(field_names) {
+            values.push((field, self.eval(which, *expr)?));
+        }
+        Ok(Value::Struct {
+            name,
+            fields: values,
+        })
+    }
+
+    fn read_field(
+        &mut self,
+        which: Which,
+        target: ExprId,
+        index: u32,
+        span: Span,
+    ) -> Result<Value, Early> {
+        match self.eval(which, target)? {
+            Value::Struct { fields, .. } => fields
+                .get(index as usize)
+                .map(|(_, value)| value.clone())
+                .ok_or_else(|| type_error(span, "unknown field").into()),
+            other => Err(type_error(
+                span,
+                format!("cannot read a field of {}", other.type_name()),
+            )
+            .into()),
+        }
+    }
+
+    fn construct(
+        &mut self,
+        which: Which,
+        adt: Adt,
+        variant: u32,
+        args: &[ExprId],
+    ) -> Result<Value, Early> {
+        let mut fields = Vec::with_capacity(args.len());
+        for arg in args {
+            fields.push(self.eval(which, *arg)?);
+        }
+        let (name, variant) = self.variant_name(adt, variant);
+        Ok(Value::Enum {
+            name,
+            variant,
+            fields,
+        })
+    }
+
+    fn variant_name(&self, adt: Adt, variant: u32) -> (String, String) {
+        match adt {
+            Adt::Option => (
+                "Option".to_string(),
+                if variant == 0 { "Some" } else { "None" }.to_string(),
+            ),
+            Adt::Result => (
+                "Result".to_string(),
+                if variant == 0 { "Ok" } else { "Err" }.to_string(),
+            ),
+            Adt::Enum(index) => {
+                let def = &self.enums[index as usize];
+                let name = def
+                    .variants
+                    .get(variant as usize)
+                    .map(|variant| variant.name.clone())
+                    .unwrap_or_else(|| variant.to_string());
+                (def.name.clone(), name)
+            }
+            Adt::Struct(index) => (self.structs[index as usize].name.clone(), String::new()),
+        }
+    }
+
+    fn method_call(
+        &mut self,
+        which: Which,
+        receiver: ExprId,
+        struct_index: u32,
+        method: u32,
+        args: &[ExprId],
+        span: Span,
+    ) -> Result<Value, Early> {
+        let receiver = self.eval(which, receiver)?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(which, *arg)?);
+        }
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(RuntimeError {
+                span,
+                kind: RuntimeErrorKind::CallStackOverflow,
+            }
+            .into());
+        }
+        let def = &self.structs[struct_index as usize].methods[method as usize];
+        let local_count = def.local_count as usize;
+        let body = def.body;
+        let has_self = def.has_self;
+        let mut locals = vec![Value::Unit; local_count];
+        let mut slot = 0;
+        if has_self {
+            if let Some(local) = locals.get_mut(slot) {
+                *local = receiver;
+            }
+            slot += 1;
+        }
+        for arg in values {
+            if let Some(local) = locals.get_mut(slot) {
+                *local = arg;
+            }
+            slot += 1;
+        }
+        self.frames.push(locals);
+        let result = self.eval(
+            Which::Method {
+                struct_index: struct_index as usize,
+                method: method as usize,
+            },
+            body,
+        );
+        self.frames.pop();
+        match result {
+            Ok(value) | Err(Early::Return(value)) => Ok(value),
+            Err(Early::Break(break_span)) => {
+                Err(outside_loop(break_span, "break outside of a loop").into())
+            }
+            Err(Early::Continue(continue_span)) => {
+                Err(outside_loop(continue_span, "continue outside of a loop").into())
+            }
+            Err(Early::Error(error)) => Err(Early::Error(error)),
+        }
+    }
+
+    fn match_expr(
+        &mut self,
+        which: Which,
+        scrutinee: ExprId,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Result<Value, Early> {
+        let value = self.eval(which, scrutinee)?;
+        for arm in arms {
+            let Some(bindings) = self.match_pattern(&arm.pattern, &value)? else {
+                continue;
+            };
+            for (place, bound) in bindings {
+                self.set_place(place, bound);
+            }
+            if let Some(guard) = arm.guard {
+                match self.eval(which, guard)? {
+                    Value::Bool(true) => {}
+                    Value::Bool(false) => continue,
+                    other => {
+                        return Err(type_error(
+                            span,
+                            format!("guard must be a bool, found {}", other.type_name()),
+                        )
+                        .into());
+                    }
+                }
+            }
+            return self.eval(which, arm.body);
+        }
+        Err(type_error(span, "non-exhaustive match").into())
+    }
+
+    fn match_pattern(
+        &self,
+        pattern: &Pattern,
+        value: &Value,
+    ) -> Result<Option<Vec<(Place, Value)>>, Early> {
+        match pattern {
+            Pattern::Wild => Ok(Some(Vec::new())),
+            Pattern::Bind(place) => Ok(Some(vec![(*place, value.clone())])),
+            Pattern::LitInt(expected) => {
+                Ok(matches!(value, Value::Int(found) if found == expected).then(Vec::new))
+            }
+            Pattern::LitFloat(expected) => {
+                Ok(matches!(value, Value::Float(found) if found == expected).then(Vec::new))
+            }
+            Pattern::LitBool(expected) => {
+                Ok(matches!(value, Value::Bool(found) if found == expected).then(Vec::new))
+            }
+            Pattern::LitStr(expected) => {
+                Ok(matches!(value, Value::Str(found) if found == expected).then(Vec::new))
+            }
+            Pattern::Variant {
+                adt,
+                variant,
+                fields,
+            } => {
+                let Value::Enum {
+                    name,
+                    variant: found,
+                    fields: values,
+                } = value
+                else {
+                    return Ok(None);
+                };
+                let (type_name, variant_name) = self.variant_name(*adt, *variant);
+                if name != &type_name || found != &variant_name {
+                    return Ok(None);
+                }
+                let mut bindings = Vec::new();
+                for (field, value) in fields.iter().zip(values) {
+                    let Some(nested) = self.match_pattern(field, value)? else {
+                        return Ok(None);
+                    };
+                    bindings.extend(nested);
+                }
+                Ok(Some(bindings))
+            }
+            Pattern::Struct { index, fields } => {
+                let Value::Struct {
+                    name,
+                    fields: values,
+                } = value
+                else {
+                    return Ok(None);
+                };
+                if name != &self.structs[*index as usize].name {
+                    return Ok(None);
+                }
+                let mut bindings = Vec::new();
+                for (slot, field) in fields {
+                    let Some((_, value)) = values.get(*slot as usize) else {
+                        return Ok(None);
+                    };
+                    let Some(nested) = self.match_pattern(field, value)? else {
+                        return Ok(None);
+                    };
+                    bindings.extend(nested);
+                }
+                Ok(Some(bindings))
+            }
+        }
+    }
+
+    fn try_value(&mut self, which: Which, inner: ExprId, span: Span) -> Result<Value, Early> {
+        let value = self.eval(which, inner)?;
+        match &value {
+            Value::Enum {
+                name,
+                variant,
+                fields,
+            } if name == "Option" && variant == "Some" => {
+                Ok(fields.first().cloned().unwrap_or(Value::Unit))
+            }
+            Value::Enum { name, variant, .. } if name == "Option" && variant == "None" => {
+                Err(Early::Return(value))
+            }
+            Value::Enum {
+                name,
+                variant,
+                fields,
+            } if name == "Result" && variant == "Ok" => {
+                Ok(fields.first().cloned().unwrap_or(Value::Unit))
+            }
+            Value::Enum { name, variant, .. } if name == "Result" && variant == "Err" => {
+                Err(Early::Return(value))
+            }
+            other => Err(type_error(span, format!("cannot use ? on {}", other.type_name())).into()),
+        }
     }
 }
 

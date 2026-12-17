@@ -47,6 +47,14 @@ fn runs_arithmetic_and_fibonacci() {
 }
 
 #[test]
+fn runs_shapes() {
+    let shapes = jtminus(&["run", example("shapes.jtm").to_str().unwrap()], None);
+    assert!(shapes.status.success());
+    assert_eq!(text(&shapes.stdout), "25\n9\n10\n");
+    assert!(text(&shapes.stderr).is_empty());
+}
+
+#[test]
 fn reports_division_by_zero_from_a_file() {
     let output = jtminus(&["run", example("error.jtm").to_str().unwrap()], None);
     assert_eq!(output.status.code(), Some(1));

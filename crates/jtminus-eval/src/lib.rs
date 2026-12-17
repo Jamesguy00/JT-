@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use jtminus_resolve::{
-    builtin_seed, resolve, Extern, ResolveSeed, ResolvedChunk, ResolvedFunction,
+    builtin_seed, resolve, EnumDef, Extern, ResolveSeed, ResolvedChunk, ResolvedFunction, StructDef,
 };
 use jtminus_syntax::{parse, render, Diagnostic, Span};
 
@@ -181,6 +181,8 @@ pub struct ExecEnv {
 pub struct Session {
     names: HashMap<String, Extern>,
     env: ExecEnv,
+    structs: Vec<StructDef>,
+    enums: Vec<EnumDef>,
 }
 
 impl Default for Session {
@@ -202,6 +204,8 @@ impl Session {
         }
         Self {
             names,
+            structs: Vec::new(),
+            enums: Vec::new(),
             env: ExecEnv {
                 globals: Vec::new(),
                 functions: Vec::new(),
@@ -229,8 +233,8 @@ impl Session {
                 .collect(),
             global_count: self.env.globals.len() as u32,
             function_count: self.env.functions.len() as u32,
-            structs: Vec::new(),
-            enums: Vec::new(),
+            structs: self.structs.clone(),
+            enums: self.enums.clone(),
         };
         let chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
         // A chunk that fails type checking is not executed.
@@ -255,6 +259,9 @@ impl Session {
             self.names = saved_names;
             self.env.functions.truncate(saved_functions);
             self.env.globals.truncate(saved_globals);
+        } else {
+            self.structs = chunk.structs.clone();
+            self.enums = chunk.enums.clone();
         }
         result.map_err(EvalError::Runtime)
     }
@@ -575,5 +582,44 @@ mod tests {
             }
             other => panic!("expected division by zero, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn structs_enums_match_and_try() {
+        assert_eq!(
+            value(
+                "struct Point { x: int, y: int, fn dist(self) -> int { self.x * self.x + self.y * self.y } }
+                 let p = Point { x: 3, y: 4 };
+                 p.x = 1;
+                 p.dist()"
+            ),
+            Value::Int(17)
+        );
+        let (result, output) = run("enum Shape { Dot, Circle(int), Rect(int, int) }
+             fn area(s: Shape) -> int {
+               match s {
+                 Shape::Dot => 0,
+                 Shape::Circle(r) if r > 0 => r * r,
+                 Shape::Circle(r) => 0 - r,
+                 Shape::Rect(w, h) => w * h,
+               }
+             }
+             print(area(Shape::Circle(3)));
+             print(area(Shape::Dot));")
+        .unwrap();
+        assert_eq!(result, Value::Unit);
+        assert_eq!(output, "9\n0\n");
+        let (result, output) = run(
+            "fn parse(s: str) -> Result<int, str> { if s == \"3\" { Ok(3) } else { Err(\"no\") } }
+             fn double(s: str) -> Result<int, str> { let n = parse(s)?; Ok(n + n) }
+             match double(\"x\") { Ok(n) => print(n), Err(e) => print(e), }",
+        )
+        .unwrap();
+        assert_eq!(result, Value::Unit);
+        assert_eq!(output, "no\n");
+        assert_eq!(
+            value("fn first(items: [int]) -> Option<int> { if items == [] { None } else { Some(items[0]) } } match first([4]) { Some(n) => n, None => 0, }"),
+            Value::Int(4)
+        );
     }
 }

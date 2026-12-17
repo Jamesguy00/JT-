@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jtminus_syntax::{Ast, Diagnostic, Span};
 
@@ -78,7 +78,9 @@ pub trait TypeChecker {
 pub fn resolve(ast: &Ast, seed: &ResolveSeed) -> Result<ResolvedChunk, Vec<Diagnostic>> {
     let mut resolver = Resolver::new(ast, seed);
     resolver.declare_functions();
+    resolver.prepare_types();
     let functions = resolver.resolve_functions();
+    resolver.resolve_methods();
     let (body, tail) = resolver.resolve_top();
     let chunk = ResolvedChunk {
         functions,
@@ -86,8 +88,8 @@ pub fn resolve(ast: &Ast, seed: &ResolveSeed) -> Result<ResolvedChunk, Vec<Diagn
         body,
         tail,
         global_count: resolver.global_count,
-        structs: Vec::new(),
-        enums: Vec::new(),
+        structs: std::mem::take(&mut resolver.structs),
+        enums: std::mem::take(&mut resolver.enums),
         new_bindings: resolver.new_bindings,
         symbols: resolver.chunk_symbols,
     };
@@ -102,17 +104,17 @@ pub fn resolve(ast: &Ast, seed: &ResolveSeed) -> Result<ResolvedChunk, Vec<Diagn
 enum Binding {
     Global(u32),
     Local(u32),
-    Function {
-        index: u32,
-        arity: u32,
-    },
-    Builtin {
-        arity: u32,
-    },
-    #[allow(dead_code)]
+    Function { index: u32, arity: u32 },
+    Builtin { arity: u32 },
     Struct(u32),
-    #[allow(dead_code)]
     Enum(u32),
+}
+
+/// A struct-shaped type tracked while resolving fields and methods.
+#[derive(Clone, Debug)]
+enum Form {
+    Struct(u32),
+    Array(Box<Form>),
 }
 
 impl From<Extern> for Binding {
@@ -142,6 +144,12 @@ struct Resolver<'a> {
     /// `while` and `for` bodies currently being resolved. Functions start at zero.
     loop_depth: u32,
     new_bindings: Vec<(String, Extern)>,
+    structs: Vec<StructDef>,
+    enums: Vec<EnumDef>,
+    /// `(true, slot)` is a local. `(false, slot)` is a global.
+    place_form: HashMap<(bool, u32), Form>,
+    expr_form: HashMap<u32, Form>,
+    seed_structs: usize,
 }
 
 impl<'a> Resolver<'a> {
@@ -164,6 +172,11 @@ impl<'a> Resolver<'a> {
             in_function: false,
             loop_depth: 0,
             new_bindings: Vec::new(),
+            structs: seed.structs.clone(),
+            enums: seed.enums.clone(),
+            place_form: HashMap::new(),
+            expr_form: HashMap::new(),
+            seed_structs: seed.structs.len(),
         }
     }
 
@@ -214,7 +227,8 @@ impl<'a> Resolver<'a> {
         self.next_local = 0;
         self.push_scope();
         for param in &function.params {
-            self.bind_new(&param.name, param.span);
+            let place = self.bind_new(&param.name, param.span);
+            self.note_annotated(place, param.ty.as_ref());
         }
         let body = self.resolve_expr(function.body);
         let local_count = self.next_local;
@@ -261,6 +275,11 @@ impl<'a> Resolver<'a> {
             } => {
                 let init = self.resolve_expr(init);
                 let place = self.bind_new(&name, name_span);
+                if let Some(annotated) = ty.as_ref().and_then(|ty| self.form_of_type(ty)) {
+                    self.note_place(place, annotated);
+                } else if let Some(form) = self.expr_form.get(&init.0).cloned() {
+                    self.note_place(place, form);
+                }
                 StmtKind::Let { place, ty, init }
             }
             jtminus_syntax::StmtKind::Assign { target, value } => {
@@ -284,6 +303,9 @@ impl<'a> Resolver<'a> {
                 let iter = self.resolve_expr(iter);
                 self.push_scope();
                 let place = self.bind_ephemeral(&name, name_span);
+                if let Some(Form::Array(inner)) = self.expr_form.get(&iter.0).cloned() {
+                    self.note_place(place, *inner);
+                }
                 self.loop_depth += 1;
                 let body = self.resolve_expr(body);
                 self.loop_depth -= 1;
@@ -323,14 +345,26 @@ impl<'a> Resolver<'a> {
             jtminus_syntax::ExprKind::Float(bits) => ExprKind::Float(bits),
             jtminus_syntax::ExprKind::Bool(value) => ExprKind::Bool(value),
             jtminus_syntax::ExprKind::Str(value) => ExprKind::Str(value),
-            jtminus_syntax::ExprKind::Array(elems) => ExprKind::Array(
-                elems
+            jtminus_syntax::ExprKind::Array(elems) => {
+                let elems: Vec<_> = elems
                     .into_iter()
                     .map(|elem| self.resolve_expr(elem))
-                    .collect(),
-            ),
+                    .collect();
+                let form = common_form(&elems, &self.expr_form);
+                let id = self.push_expr(ExprKind::Array(elems), span);
+                if let Some(form) = form {
+                    self.expr_form.insert(id.0, Form::Array(Box::new(form)));
+                }
+                return id;
+            }
             jtminus_syntax::ExprKind::Ident(name) => {
-                ExprKind::Place(self.resolve_value(&name, span))
+                let place = self.resolve_value(&name, span);
+                if let Some(form) = self.place_form.get(&place_key(place)).cloned() {
+                    let id = self.push_expr(ExprKind::Place(place), span);
+                    self.expr_form.insert(id.0, form);
+                    return id;
+                }
+                ExprKind::Place(place)
             }
             jtminus_syntax::ExprKind::Index { target, index } => ExprKind::Index {
                 target: self.resolve_expr(target),
@@ -367,12 +401,24 @@ impl<'a> Resolver<'a> {
                 rhs: self.resolve_expr(rhs),
             },
             jtminus_syntax::ExprKind::Call { callee, args } => {
-                let argc = args.len();
-                let args = args.into_iter().map(|arg| self.resolve_expr(arg)).collect();
-                ExprKind::Call {
-                    callee: self.resolve_callee(callee, argc, span),
-                    args,
+                if let jtminus_syntax::ExprKind::Field {
+                    target,
+                    name,
+                    name_span,
+                } = self.ast.expr(callee).kind.clone()
+                {
+                    return self.resolve_method_call(target, &name, name_span, args, span);
                 }
+                let argc = args.len();
+                let args: Vec<_> = args.into_iter().map(|arg| self.resolve_expr(arg)).collect();
+                let callee = self.resolve_callee(callee, argc, span);
+                let id = self.push_expr(ExprKind::Call { callee, args }, span);
+                if let Callee::Function(index) = callee {
+                    if let Some(form) = self.function_form(index) {
+                        self.expr_form.insert(id.0, form);
+                    }
+                }
+                return id;
             }
             jtminus_syntax::ExprKind::If {
                 cond,
@@ -390,20 +436,33 @@ impl<'a> Resolver<'a> {
                     .map(|stmt| self.resolve_stmt(stmt))
                     .collect();
                 let tail = tail.map(|expr| self.resolve_expr(expr));
+                let form = tail.and_then(|expr| self.expr_form.get(&expr.0).cloned());
                 self.pop_scope();
-                ExprKind::Block { stmts, tail }
+                let id = self.push_expr(ExprKind::Block { stmts, tail }, span);
+                if let Some(form) = form {
+                    self.expr_form.insert(id.0, form);
+                }
+                return id;
             }
-            jtminus_syntax::ExprKind::StructLit { .. }
-            | jtminus_syntax::ExprKind::Field { .. }
-            | jtminus_syntax::ExprKind::Construct { .. }
-            | jtminus_syntax::ExprKind::Match { .. }
-            | jtminus_syntax::ExprKind::Try(_) => {
-                self.error(
-                    span,
-                    "struct, enum, and match expressions are not resolved yet",
-                );
-                ExprKind::Int(0)
+            jtminus_syntax::ExprKind::StructLit {
+                name,
+                name_span,
+                fields,
+            } => return self.resolve_struct_lit(&name, name_span, &fields, span),
+            jtminus_syntax::ExprKind::Field {
+                target,
+                name,
+                name_span,
+            } => return self.resolve_field(target, &name, name_span, span),
+            jtminus_syntax::ExprKind::Construct {
+                enum_name,
+                variant,
+                args,
+            } => return self.resolve_construct(enum_name.as_deref(), &variant, &args, span),
+            jtminus_syntax::ExprKind::Match { scrutinee, arms } => {
+                return self.resolve_match(scrutinee, &arms, span);
             }
+            jtminus_syntax::ExprKind::Try(inner) => ExprKind::Try(self.resolve_expr(inner)),
         };
         self.push_expr(kind, span)
     }
@@ -470,9 +529,17 @@ impl<'a> Resolver<'a> {
                 target: Box::new(self.resolve_lvalue(target)),
                 index: self.resolve_expr(*index),
             },
-            jtminus_syntax::AssignTarget::Field { .. } => {
-                self.error(Span::new(0, 0), "field assignment is not resolved yet");
-                LValue::Place(Place::Global(0))
+            jtminus_syntax::AssignTarget::Field {
+                target,
+                name,
+                name_span,
+            } => {
+                let inner = self.resolve_lvalue(target);
+                let index = self.field_on_lvalue(&inner, name, *name_span);
+                LValue::Field {
+                    target: Box::new(inner),
+                    index,
+                }
             }
         }
     }
@@ -579,6 +646,608 @@ impl<'a> Resolver<'a> {
             .is_some_and(|scope| scope.contains_key(name))
     }
 
+    fn prepare_types(&mut self) {
+        let structs = self.ast.structs.clone();
+        for decl in structs {
+            if self.scopes[0].contains_key(&decl.name) {
+                self.error(decl.name_span, format!("duplicate binding `{}`", decl.name));
+                continue;
+            }
+            let index = self.structs.len() as u32;
+            self.bind_type_name(
+                &decl.name,
+                decl.name_span,
+                Binding::Struct(index),
+                Extern::Struct(index),
+            );
+            let mut seen = HashSet::new();
+            let mut fields = Vec::new();
+            for field in &decl.fields {
+                if !seen.insert(field.name.clone()) {
+                    self.error(field.span, format!("duplicate field `{}`", field.name));
+                }
+                fields.push(FieldDef {
+                    name: field.name.clone(),
+                    ty: field.ty.clone(),
+                });
+            }
+            for method in &decl.methods {
+                if !seen.insert(method.name.clone()) {
+                    self.error(
+                        method.name_span,
+                        format!("duplicate field `{}`", method.name),
+                    );
+                }
+            }
+            self.structs.push(StructDef {
+                name: decl.name,
+                fields,
+                methods: Vec::new(),
+                span: decl.span,
+            });
+        }
+        let enums = self.ast.enums.clone();
+        for decl in enums {
+            if self.scopes[0].contains_key(&decl.name) {
+                self.error(decl.name_span, format!("duplicate binding `{}`", decl.name));
+                continue;
+            }
+            let index = self.enums.len() as u32;
+            self.bind_type_name(
+                &decl.name,
+                decl.name_span,
+                Binding::Enum(index),
+                Extern::Enum(index),
+            );
+            let mut seen = HashSet::new();
+            let mut variants = Vec::new();
+            for variant in &decl.variants {
+                if !seen.insert(variant.name.clone()) {
+                    self.error(
+                        variant.span,
+                        format!("duplicate variant `{}`", variant.name),
+                    );
+                }
+                variants.push(VariantDef {
+                    name: variant.name.clone(),
+                    fields: variant.fields.clone(),
+                });
+            }
+            self.enums.push(EnumDef {
+                name: decl.name,
+                variants,
+                span: decl.span,
+            });
+        }
+    }
+
+    fn bind_type_name(&mut self, name: &str, span: Span, binding: Binding, ext: Extern) {
+        let kind = match binding {
+            Binding::Struct(index) => SymbolKind::Struct(index),
+            Binding::Enum(index) => SymbolKind::Enum(index),
+            _ => SymbolKind::Struct(0),
+        };
+        self.scopes[0].insert(name.to_string(), binding);
+        self.chunk_symbols.push(Symbol {
+            name: name.to_string(),
+            span,
+            kind,
+        });
+        self.new_bindings.push((name.to_string(), ext));
+    }
+
+    fn resolve_methods(&mut self) {
+        let decls = self.ast.structs.clone();
+        for decl in &decls {
+            let Some(struct_index) = self.struct_named(&decl.name) else {
+                continue;
+            };
+            if (struct_index as usize) < self.seed_structs {
+                continue;
+            }
+            let mut methods = Vec::new();
+            for method in &decl.methods {
+                methods.push(self.resolve_method(struct_index, method));
+            }
+            if let Some(def) = self.structs.get_mut(struct_index as usize) {
+                def.methods = methods;
+            }
+        }
+    }
+
+    fn resolve_method(&mut self, struct_index: u32, method: &jtminus_syntax::Method) -> MethodDef {
+        let saved_loop = self.loop_depth;
+        self.loop_depth = 0;
+        self.in_function = true;
+        self.next_local = 0;
+        self.push_scope();
+        if method.has_self {
+            let place = self.bind_new("self", method.name_span);
+            self.note_place(place, Form::Struct(struct_index));
+        }
+        for param in &method.params {
+            let place = self.bind_new(&param.name, param.span);
+            self.note_annotated(place, param.ty.as_ref());
+        }
+        let body = self.resolve_expr(method.body);
+        let local_count = self.next_local;
+        self.pop_scope();
+        self.in_function = false;
+        self.loop_depth = saved_loop;
+        MethodDef {
+            name: method.name.clone(),
+            params: method.params.iter().map(|param| param.ty.clone()).collect(),
+            ret: method.ret.clone(),
+            has_self: method.has_self,
+            local_count,
+            hir: self.take_hir(),
+            body,
+            span: method.span,
+        }
+    }
+
+    fn resolve_struct_lit(
+        &mut self,
+        name: &str,
+        name_span: Span,
+        fields: &[jtminus_syntax::FieldInit],
+        span: Span,
+    ) -> ExprId {
+        let Some(index) = self.struct_named(name) else {
+            self.error(name_span, format!("unknown struct `{name}`"));
+            return self.push_expr(ExprKind::Int(0), span);
+        };
+        let def_fields = self.structs[index as usize].fields.clone();
+        let mut filled = vec![None; def_fields.len()];
+        for field in fields {
+            match def_fields.iter().position(|def| def.name == field.name) {
+                Some(slot) if filled[slot].is_some() => {
+                    self.error(field.span, format!("duplicate field `{}`", field.name));
+                }
+                Some(slot) => filled[slot] = Some(self.resolve_expr(field.value)),
+                None => self.error(
+                    field.span,
+                    format!("unknown field `{}` on {name}", field.name),
+                ),
+            }
+        }
+        let mut ordered = Vec::with_capacity(def_fields.len());
+        for (slot, expr) in filled.into_iter().enumerate() {
+            match expr {
+                Some(expr) => ordered.push(expr),
+                None => {
+                    self.error(
+                        name_span,
+                        format!("missing field `{}`", def_fields[slot].name),
+                    );
+                    ordered.push(self.push_expr(ExprKind::Int(0), name_span));
+                }
+            }
+        }
+        let id = self.push_expr(
+            ExprKind::StructLit {
+                index,
+                fields: ordered,
+            },
+            span,
+        );
+        self.expr_form.insert(id.0, Form::Struct(index));
+        id
+    }
+
+    fn resolve_field(
+        &mut self,
+        target: jtminus_syntax::ExprId,
+        name: &str,
+        name_span: Span,
+        span: Span,
+    ) -> ExprId {
+        let target = self.resolve_expr(target);
+        let Some(Form::Struct(index)) = self.expr_form.get(&target.0).cloned() else {
+            self.error(name_span, format!("unknown field `{name}`"));
+            return self.push_expr(ExprKind::Int(0), span);
+        };
+        if self.method_named(index, name).is_some() {
+            self.error(name_span, format!("cannot use method `{name}` as a value"));
+            return self.push_expr(ExprKind::Int(0), span);
+        }
+        let Some(slot) = self.field_slot(index, name) else {
+            let struct_name = self.structs[index as usize].name.clone();
+            self.error(
+                name_span,
+                format!("unknown field `{name}` on {struct_name}"),
+            );
+            return self.push_expr(ExprKind::Int(0), span);
+        };
+        let id = self.push_expr(
+            ExprKind::Field {
+                target,
+                index: slot,
+            },
+            span,
+        );
+        if let Some(form) = self.field_form(index, slot) {
+            self.expr_form.insert(id.0, form);
+        }
+        id
+    }
+
+    fn resolve_method_call(
+        &mut self,
+        target: jtminus_syntax::ExprId,
+        name: &str,
+        name_span: Span,
+        args: Vec<jtminus_syntax::ExprId>,
+        span: Span,
+    ) -> ExprId {
+        let receiver = self.resolve_expr(target);
+        let args: Vec<_> = args.into_iter().map(|arg| self.resolve_expr(arg)).collect();
+        let Some(Form::Struct(index)) = self.expr_form.get(&receiver.0).cloned() else {
+            self.error(name_span, format!("unknown method `{name}`"));
+            return self.push_expr(ExprKind::Int(0), span);
+        };
+        if self.field_slot(index, name).is_some() && self.method_named(index, name).is_none() {
+            self.error(name_span, format!("cannot call field `{name}`"));
+            return self.push_expr(ExprKind::Int(0), span);
+        }
+        let Some(method) = self.method_named(index, name) else {
+            let struct_name = self.structs[index as usize].name.clone();
+            self.error(
+                name_span,
+                format!("unknown method `{name}` on {struct_name}"),
+            );
+            return self.push_expr(ExprKind::Int(0), span);
+        };
+        let expected = self.method_param_count(index, method);
+        if expected != args.len() {
+            self.error(
+                span,
+                format!(
+                    "method `{name}` expects {expected} arguments, found {}",
+                    args.len()
+                ),
+            );
+        }
+        let id = self.push_expr(
+            ExprKind::MethodCall {
+                receiver,
+                struct_index: index,
+                method,
+                args,
+            },
+            span,
+        );
+        if let Some(form) = self.method_ret_form(index, method) {
+            self.expr_form.insert(id.0, form);
+        }
+        id
+    }
+
+    fn method_param_count(&self, index: u32, method: u32) -> usize {
+        self.ast
+            .structs
+            .iter()
+            .find(|decl| self.struct_named(&decl.name) == Some(index))
+            .and_then(|decl| decl.methods.get(method as usize))
+            .map(|method| method.params.len())
+            .unwrap_or(0)
+    }
+
+    fn method_ret_form(&self, index: u32, method: u32) -> Option<Form> {
+        let ret = self
+            .ast
+            .structs
+            .iter()
+            .find(|decl| self.struct_named(&decl.name) == Some(index))
+            .and_then(|decl| decl.methods.get(method as usize))
+            .and_then(|method| method.ret.as_ref());
+        ret.and_then(|ty| self.form_of_type(ty))
+    }
+
+    fn resolve_construct(
+        &mut self,
+        enum_name: Option<&str>,
+        variant: &str,
+        args: &[jtminus_syntax::ExprId],
+        span: Span,
+    ) -> ExprId {
+        let args: Vec<_> = args
+            .iter()
+            .copied()
+            .map(|arg| self.resolve_expr(arg))
+            .collect();
+        let (adt, expected) = if let Some(name) = enum_name {
+            let Some(index) = self.enum_named(name) else {
+                self.error(span, format!("unknown enum `{name}`"));
+                return self.push_expr(ExprKind::Int(0), span);
+            };
+            let Some(slot) = self.enums[index as usize]
+                .variants
+                .iter()
+                .position(|item| item.name == variant)
+            else {
+                self.error(span, format!("unknown variant `{variant}` on {name}"));
+                return self.push_expr(ExprKind::Int(0), span);
+            };
+            let expected = self.enums[index as usize].variants[slot].fields.len();
+            (Adt::Enum(index), (slot as u32, expected))
+        } else {
+            match variant {
+                "Some" => (Adt::Option, (0, 1)),
+                "None" => (Adt::Option, (1, 0)),
+                "Ok" => (Adt::Result, (0, 1)),
+                "Err" => (Adt::Result, (1, 1)),
+                _ => {
+                    self.error(span, format!("unknown constructor `{variant}`"));
+                    return self.push_expr(ExprKind::Int(0), span);
+                }
+            }
+        };
+        if expected.1 != args.len() {
+            self.error(
+                span,
+                format!(
+                    "`{variant}` expects {} arguments, found {}",
+                    expected.1,
+                    args.len()
+                ),
+            );
+        }
+        self.push_expr(
+            ExprKind::Construct {
+                adt,
+                variant: expected.0,
+                args,
+            },
+            span,
+        )
+    }
+
+    fn resolve_match(
+        &mut self,
+        scrutinee: jtminus_syntax::ExprId,
+        arms: &[jtminus_syntax::MatchArm],
+        span: Span,
+    ) -> ExprId {
+        let scrutinee = self.resolve_expr(scrutinee);
+        let mut lowered = Vec::new();
+        for arm in arms {
+            self.push_scope();
+            let pattern = self.resolve_pattern(&arm.pattern);
+            let guard = arm.guard.map(|expr| self.resolve_expr(expr));
+            let body = self.resolve_expr(arm.body);
+            self.pop_scope();
+            lowered.push(MatchArm {
+                pattern,
+                guard,
+                body,
+            });
+        }
+        let form = lowered
+            .first()
+            .and_then(|arm| self.expr_form.get(&arm.body.0).cloned());
+        let id = self.push_expr(
+            ExprKind::Match {
+                scrutinee,
+                arms: lowered,
+            },
+            span,
+        );
+        if let Some(form) = form {
+            self.expr_form.insert(id.0, form);
+        }
+        id
+    }
+
+    fn resolve_pattern(&mut self, pattern: &jtminus_syntax::Pattern) -> Pattern {
+        match pattern {
+            jtminus_syntax::Pattern::Wild { .. } => Pattern::Wild,
+            jtminus_syntax::Pattern::Bind { name, span } => {
+                Pattern::Bind(self.bind_ephemeral(name, *span))
+            }
+            jtminus_syntax::Pattern::LitInt { value, .. } => Pattern::LitInt(*value),
+            jtminus_syntax::Pattern::LitFloat { bits, .. } => Pattern::LitFloat(*bits),
+            jtminus_syntax::Pattern::LitBool { value, .. } => Pattern::LitBool(*value),
+            jtminus_syntax::Pattern::LitStr { value, .. } => Pattern::LitStr(value.clone()),
+            jtminus_syntax::Pattern::Variant {
+                enum_name,
+                variant,
+                fields,
+                span,
+            } => {
+                let (adt, index, expected) = self.variant_ref(enum_name.as_deref(), variant, *span);
+                if expected != fields.len() {
+                    self.error(
+                        *span,
+                        format!(
+                            "`{variant}` expects {expected} arguments, found {}",
+                            fields.len()
+                        ),
+                    );
+                }
+                Pattern::Variant {
+                    adt,
+                    variant: index,
+                    fields: fields
+                        .iter()
+                        .map(|field| self.resolve_pattern(field))
+                        .collect(),
+                }
+            }
+            jtminus_syntax::Pattern::Struct { name, fields, span } => {
+                let Some(index) = self.struct_named(name) else {
+                    self.error(*span, format!("unknown struct `{name}`"));
+                    return Pattern::Wild;
+                };
+                let mut lowered = Vec::new();
+                for field in fields {
+                    let Some(slot) = self.field_slot(index, &field.name) else {
+                        self.error(
+                            field.name_span,
+                            format!("unknown field `{}` on {name}", field.name),
+                        );
+                        continue;
+                    };
+                    let pattern = match &field.pattern {
+                        Some(inner) => self.resolve_pattern(inner),
+                        None => Pattern::Bind(self.bind_ephemeral(&field.name, field.name_span)),
+                    };
+                    lowered.push((slot, pattern));
+                }
+                let def_len = self.structs[index as usize].fields.len();
+                if lowered.len() != def_len {
+                    self.error(*span, format!("missing field in pattern `{name}`"));
+                }
+                Pattern::Struct {
+                    index,
+                    fields: lowered,
+                }
+            }
+        }
+    }
+
+    fn variant_ref(
+        &mut self,
+        enum_name: Option<&str>,
+        variant: &str,
+        span: Span,
+    ) -> (Adt, u32, usize) {
+        if let Some(name) = enum_name {
+            let Some(index) = self.enum_named(name) else {
+                self.error(span, format!("unknown enum `{name}`"));
+                return (Adt::Enum(0), 0, 0);
+            };
+            let Some(slot) = self.enums[index as usize]
+                .variants
+                .iter()
+                .position(|item| item.name == variant)
+            else {
+                self.error(span, format!("unknown variant `{variant}` on {name}"));
+                return (Adt::Enum(index), 0, 0);
+            };
+            let arity = self.enums[index as usize].variants[slot].fields.len();
+            return (Adt::Enum(index), slot as u32, arity);
+        }
+        match variant {
+            "Some" => (Adt::Option, 0, 1),
+            "None" => (Adt::Option, 1, 0),
+            "Ok" => (Adt::Result, 0, 1),
+            "Err" => (Adt::Result, 1, 1),
+            _ => {
+                self.error(span, format!("unknown constructor `{variant}`"));
+                (Adt::Option, 0, 0)
+            }
+        }
+    }
+
+    fn field_on_lvalue(&mut self, target: &LValue, name: &str, span: Span) -> u32 {
+        let Some(Form::Struct(index)) = self.lvalue_form(target) else {
+            self.error(span, format!("unknown field `{name}`"));
+            return 0;
+        };
+        self.field_slot(index, name).unwrap_or_else(|| {
+            let struct_name = self.structs[index as usize].name.clone();
+            self.error(span, format!("unknown field `{name}` on {struct_name}"));
+            0
+        })
+    }
+
+    fn lvalue_form(&self, target: &LValue) -> Option<Form> {
+        match target {
+            LValue::Place(place) => self.place_form.get(&place_key(*place)).cloned(),
+            LValue::Index { target, .. } => match self.lvalue_form(target) {
+                Some(Form::Array(inner)) => Some(*inner),
+                _ => None,
+            },
+            LValue::Field { target, index } => match self.lvalue_form(target) {
+                Some(Form::Struct(struct_index)) => self.field_form(struct_index, *index),
+                _ => None,
+            },
+        }
+    }
+
+    fn note_place(&mut self, place: Place, form: Form) {
+        self.place_form.insert(place_key(place), form);
+    }
+
+    fn note_annotated(&mut self, place: Place, ty: Option<&jtminus_syntax::TypeExpr>) {
+        if let Some(form) = ty.and_then(|ty| self.form_of_type(ty)) {
+            self.note_place(place, form);
+        }
+    }
+
+    fn form_of_type(&self, ty: &jtminus_syntax::TypeExpr) -> Option<Form> {
+        match ty {
+            jtminus_syntax::TypeExpr::Named(name) => self.struct_named(name).map(Form::Struct),
+            jtminus_syntax::TypeExpr::Array(inner) => self
+                .form_of_type(inner)
+                .map(|form| Form::Array(Box::new(form))),
+            _ => None,
+        }
+    }
+
+    fn struct_named(&self, name: &str) -> Option<u32> {
+        self.structs
+            .iter()
+            .position(|def| def.name == name)
+            .map(|index| index as u32)
+    }
+
+    fn enum_named(&self, name: &str) -> Option<u32> {
+        self.enums
+            .iter()
+            .position(|def| def.name == name)
+            .map(|index| index as u32)
+    }
+
+    fn field_slot(&self, index: u32, name: &str) -> Option<u32> {
+        self.structs
+            .get(index as usize)?
+            .fields
+            .iter()
+            .position(|field| field.name == name)
+            .map(|slot| slot as u32)
+    }
+
+    fn method_named(&self, index: u32, name: &str) -> Option<u32> {
+        let decl = self
+            .ast
+            .structs
+            .iter()
+            .find(|decl| self.struct_named(&decl.name) == Some(index));
+        // Methods are stored on the definition after resolution. Before that,
+        // the AST still lists them, and afterwards the definition does too.
+        if let Some(slot) = self
+            .structs
+            .get(index as usize)
+            .and_then(|def| def.methods.iter().position(|method| method.name == name))
+        {
+            return Some(slot as u32);
+        }
+        decl.and_then(|decl| {
+            decl.methods
+                .iter()
+                .position(|method| method.name == name)
+                .map(|slot| slot as u32)
+        })
+    }
+
+    fn field_form(&self, index: u32, slot: u32) -> Option<Form> {
+        let ty = &self
+            .structs
+            .get(index as usize)?
+            .fields
+            .get(slot as usize)?
+            .ty;
+        self.form_of_type(ty)
+    }
+
+    fn function_form(&self, index: u32) -> Option<Form> {
+        let local = index.checked_sub(self.function_base)? as usize;
+        let ret = self.ast.functions.get(local)?.ret.as_ref()?;
+        self.form_of_type(ret)
+    }
+
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
@@ -609,6 +1278,34 @@ impl<'a> Resolver<'a> {
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(span, message));
+    }
+}
+
+fn place_key(place: Place) -> (bool, u32) {
+    match place {
+        Place::Local(slot) => (true, slot),
+        Place::Global(slot) => (false, slot),
+    }
+}
+
+fn common_form(exprs: &[ExprId], forms: &HashMap<u32, Form>) -> Option<Form> {
+    let mut found = None;
+    for expr in exprs {
+        let form = forms.get(&expr.0)?.clone();
+        match &found {
+            None => found = Some(form),
+            Some(previous) if forms_match(previous, &form) => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+fn forms_match(left: &Form, right: &Form) -> bool {
+    match (left, right) {
+        (Form::Struct(a), Form::Struct(b)) => a == b,
+        (Form::Array(a), Form::Array(b)) => forms_match(a, b),
+        _ => false,
     }
 }
 
@@ -919,5 +1616,23 @@ mod tests {
         assert!(messages
             .iter()
             .any(|message| message == "cannot infer element type"));
+    }
+
+    #[test]
+    fn match_must_be_exhaustive_and_try_needs_result() {
+        let messages =
+            type_messages("fn f(v: Option<int>) -> int { match v { Some(n) => n, } } f(Some(1))");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("missing variant None")));
+        let messages = type_messages("fn f(n: int) -> int { n? }");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("cannot use ?")));
+        typecheck(
+            &resolve_source("fn f(v: Result<int, str>) -> Result<int, str> { let n = v?; Ok(n) }")
+                .unwrap(),
+        )
+        .unwrap();
     }
 }

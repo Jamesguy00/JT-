@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use jtminus_syntax::{BinaryOp, Diagnostic, Span, TypeExpr, UnaryOp};
 
 use crate::{
-    Callee, ExprId, ExprKind, InterpPart, LValue, Place, ResolvedChunk, StmtId, StmtKind,
-    SymbolKind, TypeChecker,
+    Adt, Callee, ExprId, ExprKind, InterpPart, LValue, MatchArm, Pattern, Place, ResolvedChunk,
+    StmtId, StmtKind, SymbolKind, TypeChecker,
 };
 
 /// A solved type. During inference, variables live only inside the checker.
@@ -43,9 +43,11 @@ impl TypeChecker for StaticChecker {
 pub fn typecheck(chunk: &ResolvedChunk) -> Result<(), Vec<Diagnostic>> {
     let mut cx = Cx::new(chunk);
     let sigs = cx.predeclare();
+    cx.prepare_method_rets();
     for (index, sig) in sigs.iter().enumerate() {
         cx.check_function(index, sig);
     }
+    cx.check_methods();
     cx.check_top();
     cx.finish();
     if cx.diagnostics.is_empty() {
@@ -91,6 +93,7 @@ struct Sig {
 enum Which {
     Top,
     Func(usize),
+    Method { struct_index: usize, method: usize },
 }
 
 struct Cx<'a> {
@@ -104,6 +107,8 @@ struct Cx<'a> {
     globals: HashMap<u32, u32>,
     /// Session function index → signature for functions declared in this chunk.
     sigs: HashMap<u32, Sig>,
+    /// `(struct index, method index)` → return type variable.
+    method_rets: HashMap<(u32, u32), u32>,
     ret: Option<u32>,
     int: u32,
     float: u32,
@@ -126,6 +131,7 @@ impl<'a> Cx<'a> {
             locals: HashMap::new(),
             globals: HashMap::new(),
             sigs: HashMap::new(),
+            method_rets: HashMap::new(),
             ret: None,
             int: 0,
             float: 0,
@@ -175,6 +181,22 @@ impl<'a> Cx<'a> {
 
     fn fun_ty(&mut self, params: Vec<u32>, ret: u32) -> u32 {
         self.primitive(Node::Fun { params, ret })
+    }
+
+    fn struct_ty(&mut self, index: u32) -> u32 {
+        self.primitive(Node::Struct(index))
+    }
+
+    fn enum_ty(&mut self, index: u32) -> u32 {
+        self.primitive(Node::Enum(index))
+    }
+
+    fn option_ty(&mut self, inner: u32) -> u32 {
+        self.primitive(Node::Option(inner))
+    }
+
+    fn result_ty(&mut self, ok: u32, err: u32) -> u32 {
+        self.primitive(Node::Result(ok, err))
     }
 
     fn find(&mut self, mut ty: u32) -> u32 {
@@ -267,6 +289,36 @@ impl<'a> Cx<'a> {
             }
             (Node::Array(x), Node::Array(y)) => {
                 let ok = self.unify(x, y, span);
+                if ok {
+                    let a = self.find(a);
+                    let b = self.find(b);
+                    if a != b {
+                        self.link(a, b);
+                    }
+                }
+                ok
+            }
+            (Node::Struct(x), Node::Struct(y)) if x == y => {
+                self.link(a, b);
+                true
+            }
+            (Node::Enum(x), Node::Enum(y)) if x == y => {
+                self.link(a, b);
+                true
+            }
+            (Node::Option(x), Node::Option(y)) => {
+                let ok = self.unify(x, y, span);
+                if ok {
+                    let a = self.find(a);
+                    let b = self.find(b);
+                    if a != b {
+                        self.link(a, b);
+                    }
+                }
+                ok
+            }
+            (Node::Result(ok1, err1), Node::Result(ok2, err2)) => {
+                let ok = self.unify(ok1, ok2, span) && self.unify(err1, err2, span);
                 if ok {
                     let a = self.find(a);
                     let b = self.find(b);
@@ -448,8 +500,17 @@ impl<'a> Cx<'a> {
                 "str" => self.str_ty,
                 "unit" => self.unit,
                 _ => {
-                    self.error(span, format!("unknown type `{name}`"));
-                    self.error
+                    if let Some(index) = self.chunk.structs.iter().position(|def| def.name == *name)
+                    {
+                        self.struct_ty(index as u32)
+                    } else if let Some(index) =
+                        self.chunk.enums.iter().position(|def| def.name == *name)
+                    {
+                        self.enum_ty(index as u32)
+                    } else {
+                        self.error(span, format!("unknown type `{name}`"));
+                        self.error
+                    }
                 }
             },
             TypeExpr::Array(elem) => {
@@ -461,11 +522,21 @@ impl<'a> Cx<'a> {
                 let ret = self.lower_type(ret, span);
                 self.fun_ty(params, ret)
             }
-            TypeExpr::App { name, args } => {
-                self.error(span, format!("unknown type `{name}`"));
-                let _ = args;
-                self.error
-            }
+            TypeExpr::App { name, args } => match (name.as_str(), args.as_slice()) {
+                ("Option", [inner]) => {
+                    let inner = self.lower_type(inner, span);
+                    self.option_ty(inner)
+                }
+                ("Result", [ok, err]) => {
+                    let ok = self.lower_type(ok, span);
+                    let err = self.lower_type(err, span);
+                    self.result_ty(ok, err)
+                }
+                _ => {
+                    self.error(span, format!("unknown type `{name}`"));
+                    self.error
+                }
+            },
         }
     }
 
@@ -482,6 +553,83 @@ impl<'a> Cx<'a> {
         self.locals.clear();
     }
 
+    fn prepare_method_rets(&mut self) {
+        let structs = self.chunk.structs.len();
+        for struct_index in 0..structs {
+            let methods = self.chunk.structs[struct_index].methods.len();
+            for method in 0..methods {
+                let annotated = self.chunk.structs[struct_index].methods[method].ret.clone();
+                let span = self.chunk.structs[struct_index].methods[method].span;
+                let ret = match &annotated {
+                    Some(ty) => self.lower_type(ty, span),
+                    None => self.fresh(),
+                };
+                self.method_rets
+                    .insert((struct_index as u32, method as u32), ret);
+            }
+        }
+    }
+
+    fn check_methods(&mut self) {
+        let count = self.chunk.structs.len();
+        for struct_index in 0..count {
+            let methods = self.chunk.structs[struct_index].methods.len();
+            for method in 0..methods {
+                self.check_method(struct_index, method);
+            }
+        }
+    }
+
+    fn check_method(&mut self, struct_index: usize, method: usize) {
+        let def = &self.chunk.structs[struct_index].methods[method];
+        let has_self = def.has_self;
+        let params = def.params.clone();
+        let body = def.body;
+        let span = def.span;
+        self.which = Which::Method {
+            struct_index,
+            method,
+        };
+        self.locals.clear();
+        let mut slot = 0u32;
+        if has_self {
+            let self_ty = self.struct_ty(struct_index as u32);
+            self.locals.insert(slot, self_ty);
+            slot += 1;
+        }
+        let mut param_tys = Vec::new();
+        for ty in &params {
+            let lowered = match ty {
+                Some(ty) => self.lower_type(ty, span),
+                None => self.fresh(),
+            };
+            self.locals.insert(slot, lowered);
+            param_tys.push(lowered);
+            slot += 1;
+        }
+        let ret = self
+            .method_rets
+            .get(&(struct_index as u32, method as u32))
+            .copied()
+            .unwrap_or_else(|| self.fresh());
+        self.ret = Some(ret);
+        self.eval_expr(body, Some(ret));
+        self.ret = None;
+        self.locals.clear();
+        let _ = param_tys;
+    }
+
+    fn active_hir(&self) -> &crate::Hir {
+        match self.which {
+            Which::Top => &self.chunk.top,
+            Which::Func(index) => &self.chunk.functions[index].hir,
+            Which::Method {
+                struct_index,
+                method,
+            } => &self.chunk.structs[struct_index].methods[method].hir,
+        }
+    }
+
     fn check_top(&mut self) {
         self.which = Which::Top;
         self.locals.clear();
@@ -496,10 +644,7 @@ impl<'a> Cx<'a> {
     }
 
     fn hir_expr(&self, id: ExprId) -> (ExprKind, Span) {
-        let hir = match self.which {
-            Which::Top => &self.chunk.top,
-            Which::Func(index) => &self.chunk.functions[index].hir,
-        };
+        let hir = self.active_hir();
         let expr = hir.expr(id);
         (expr.kind.clone(), expr.span)
     }
@@ -512,10 +657,7 @@ impl<'a> Cx<'a> {
     }
 
     fn hir_stmt(&self, id: StmtId) -> (StmtKind, Span) {
-        let hir = match self.which {
-            Which::Top => &self.chunk.top,
-            Which::Func(index) => &self.chunk.functions[index].hir,
-        };
+        let hir = self.active_hir();
         let stmt = hir.stmt(id);
         (stmt.kind.clone(), stmt.span)
     }
@@ -640,18 +782,19 @@ impl<'a> Cx<'a> {
                     None => self.unit,
                 }
             }
-            ExprKind::StructLit { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Construct { .. }
-            | ExprKind::MethodCall { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Try(_) => {
-                self.error(
-                    span,
-                    "struct, enum, and match expressions are not type-checked yet",
-                );
-                self.error
+            ExprKind::StructLit { index, fields } => self.struct_lit(index, &fields, span),
+            ExprKind::Field { target, index } => self.field_ty(target, index, span),
+            ExprKind::Construct { adt, variant, args } => {
+                self.construct(adt, variant, &args, span, expected)
             }
+            ExprKind::MethodCall {
+                receiver,
+                struct_index,
+                method,
+                args,
+            } => self.method_call(receiver, struct_index, method, &args, span),
+            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, &arms, span),
+            ExprKind::Try(inner) => self.try_expr(inner, span),
         }
     }
 
@@ -899,6 +1042,12 @@ impl<'a> Cx<'a> {
         }
         let left = self.node(lhs);
         let right = self.node(rhs);
+        if comparable_value(&left) || comparable_value(&right) {
+            if self.unify(lhs, rhs, span) {
+                return self.bool_ty;
+            }
+            return self.error;
+        }
         if !eq_base(&left) || !eq_base(&right) {
             return self.cannot(span, "compare", lhs, rhs);
         }
@@ -1073,10 +1222,434 @@ impl<'a> Cx<'a> {
                     }
                 }
             }
-            LValue::Field { .. } => {
-                self.error(span, "field assignment is not type-checked yet");
+            LValue::Field { target, index } => {
+                let container = self.lvalue_ty(target, span);
+                if self.is_error(container) {
+                    return self.error;
+                }
+                match self.node(container) {
+                    Node::Struct(struct_index) => self
+                        .chunk
+                        .structs
+                        .get(struct_index as usize)
+                        .and_then(|def| def.fields.get(*index as usize))
+                        .map(|field| self.lower_type(&field.ty.clone(), span))
+                        .unwrap_or(self.error),
+                    Node::Error => self.error,
+                    _ => {
+                        let name = self.render(container);
+                        self.error(span, format!("type error: cannot assign field of {name}"));
+                        self.error
+                    }
+                }
+            }
+        }
+    }
+
+    fn struct_lit(&mut self, index: u32, fields: &[ExprId], span: Span) -> u32 {
+        let tys: Vec<TypeExpr> = self
+            .chunk
+            .structs
+            .get(index as usize)
+            .map(|def| def.fields.iter().map(|field| field.ty.clone()).collect())
+            .unwrap_or_default();
+        for (expr, ty) in fields.iter().zip(&tys) {
+            let expected = self.lower_type(ty, span);
+            self.eval_expr(*expr, Some(expected));
+        }
+        self.struct_ty(index)
+    }
+
+    fn field_ty(&mut self, target: ExprId, index: u32, span: Span) -> u32 {
+        let target_ty = self.eval_expr(target, None);
+        if self.is_error(target_ty) {
+            return self.error;
+        }
+        match self.node(target_ty) {
+            Node::Struct(struct_index) => self
+                .chunk
+                .structs
+                .get(struct_index as usize)
+                .and_then(|def| def.fields.get(index as usize))
+                .map(|field| self.lower_type(&field.ty.clone(), span))
+                .unwrap_or(self.error),
+            _ => {
+                let name = self.render(target_ty);
+                self.error(span, format!("type error: cannot read field of {name}"));
                 self.error
             }
+        }
+    }
+
+    fn construct(
+        &mut self,
+        adt: Adt,
+        variant: u32,
+        args: &[ExprId],
+        span: Span,
+        expected: Option<u32>,
+    ) -> u32 {
+        match adt {
+            Adt::Option => {
+                let inner = expected
+                    .and_then(|ty| match self.node(ty) {
+                        Node::Option(inner) => Some(inner),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| self.fresh());
+                if variant == 0 {
+                    if let Some(arg) = args.first() {
+                        self.eval_expr(*arg, Some(inner));
+                    }
+                }
+                self.option_ty(inner)
+            }
+            Adt::Result => {
+                let (ok, err) = expected
+                    .and_then(|ty| match self.node(ty) {
+                        Node::Result(ok, err) => Some((ok, err)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| (self.fresh(), self.fresh()));
+                if let Some(arg) = args.first() {
+                    let expected_arg = if variant == 0 { ok } else { err };
+                    self.eval_expr(*arg, Some(expected_arg));
+                }
+                self.result_ty(ok, err)
+            }
+            Adt::Enum(index) => {
+                let fields = self
+                    .chunk
+                    .enums
+                    .get(index as usize)
+                    .and_then(|def| def.variants.get(variant as usize))
+                    .map(|variant| variant.fields.clone())
+                    .unwrap_or_default();
+                for (arg, ty) in args.iter().zip(&fields) {
+                    let expected = self.lower_type(ty, span);
+                    self.eval_expr(*arg, Some(expected));
+                }
+                self.enum_ty(index)
+            }
+            Adt::Struct(_) => self.error,
+        }
+    }
+
+    fn method_call(
+        &mut self,
+        receiver: ExprId,
+        struct_index: u32,
+        method: u32,
+        args: &[ExprId],
+        span: Span,
+    ) -> u32 {
+        let receiver_ty = self.struct_ty(struct_index);
+        self.eval_expr(receiver, Some(receiver_ty));
+        let params = self
+            .chunk
+            .structs
+            .get(struct_index as usize)
+            .and_then(|def| def.methods.get(method as usize))
+            .map(|method| method.params.clone())
+            .unwrap_or_default();
+        for (arg, ty) in args.iter().zip(&params) {
+            let expected = match ty {
+                Some(ty) => self.lower_type(ty, span),
+                None => self.fresh(),
+            };
+            self.eval_expr(*arg, Some(expected));
+        }
+        self.method_rets
+            .get(&(struct_index, method))
+            .copied()
+            .unwrap_or(self.unit)
+    }
+
+    fn match_expr(&mut self, scrutinee: ExprId, arms: &[MatchArm], span: Span) -> u32 {
+        let scrutinee_ty = self.eval_expr(scrutinee, None);
+        let mut result = None;
+        for arm in arms {
+            self.bind_pattern(&arm.pattern, scrutinee_ty, span);
+            if let Some(guard) = arm.guard {
+                self.eval_expr(guard, Some(self.bool_ty));
+            }
+            let arm_ty = self.eval_expr(arm.body, result);
+            result = Some(arm_ty);
+        }
+        self.exhaustive(scrutinee_ty, arms, span);
+        result.unwrap_or(self.unit)
+    }
+
+    fn bind_pattern(&mut self, pattern: &Pattern, ty: u32, span: Span) {
+        match pattern {
+            Pattern::Wild => {}
+            Pattern::Bind(place) => self.bind_place(*place, ty),
+            Pattern::LitInt(_) => {
+                self.unify(ty, self.int, span);
+            }
+            Pattern::LitFloat(_) => {
+                self.unify(ty, self.float, span);
+            }
+            Pattern::LitBool(_) => {
+                self.unify(ty, self.bool_ty, span);
+            }
+            Pattern::LitStr(_) => {
+                self.unify(ty, self.str_ty, span);
+            }
+            Pattern::Variant {
+                adt,
+                variant,
+                fields,
+            } => {
+                let constructed = self.variant_type(*adt, *variant, span);
+                self.unify(ty, constructed, span);
+                let field_tys = match (*adt, self.node(ty)) {
+                    (Adt::Option, Node::Option(inner)) => {
+                        if *variant == 0 {
+                            vec![inner]
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    (Adt::Result, Node::Result(ok, err)) => {
+                        vec![if *variant == 0 { ok } else { err }]
+                    }
+                    _ => self.variant_fields(*adt, *variant, span),
+                };
+                for (field, field_ty) in fields.iter().zip(field_tys) {
+                    self.bind_pattern(field, field_ty, span);
+                }
+            }
+            Pattern::Struct { index, fields } => {
+                let struct_ty = self.struct_ty(*index);
+                self.unify(ty, struct_ty, span);
+                for (slot, field) in fields {
+                    let field_ty = self
+                        .chunk
+                        .structs
+                        .get(*index as usize)
+                        .and_then(|def| def.fields.get(*slot as usize))
+                        .map(|field| self.lower_type(&field.ty.clone(), span))
+                        .unwrap_or(self.error);
+                    self.bind_pattern(field, field_ty, span);
+                }
+            }
+        }
+    }
+
+    fn variant_type(&mut self, adt: Adt, variant: u32, span: Span) -> u32 {
+        match adt {
+            Adt::Option => {
+                let inner = self.fresh();
+                self.option_ty(inner)
+            }
+            Adt::Result => {
+                let ok = self.fresh();
+                let err = self.fresh();
+                self.result_ty(ok, err)
+            }
+            Adt::Enum(index) => {
+                let _ = (variant, span);
+                self.enum_ty(index)
+            }
+            Adt::Struct(index) => self.struct_ty(index),
+        }
+    }
+
+    fn variant_fields(&mut self, adt: Adt, variant: u32, span: Span) -> Vec<u32> {
+        match adt {
+            Adt::Option => {
+                if variant == 0 {
+                    vec![self.fresh()]
+                } else {
+                    Vec::new()
+                }
+            }
+            Adt::Result => vec![self.fresh()],
+            Adt::Enum(index) => self
+                .chunk
+                .enums
+                .get(index as usize)
+                .and_then(|def| def.variants.get(variant as usize))
+                .map(|variant| {
+                    variant
+                        .fields
+                        .iter()
+                        .map(|ty| self.lower_type(ty, span))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Adt::Struct(_) => Vec::new(),
+        }
+    }
+
+    fn try_expr(&mut self, inner: ExprId, span: Span) -> u32 {
+        let inner_ty = self.eval_expr(inner, None);
+        let Some(ret) = self.ret else {
+            self.error(span, "cannot use ? outside a function");
+            return self.error;
+        };
+        match self.node(inner_ty) {
+            Node::Option(value) => {
+                if !matches!(self.node(ret), Node::Option(_)) {
+                    let found = self.render(ret);
+                    self.error(
+                        span,
+                        format!("cannot use ? in a function that returns {found}"),
+                    );
+                }
+                value
+            }
+            Node::Result(value, err) => match self.node(ret) {
+                Node::Result(_, ret_err) => {
+                    self.unify(err, ret_err, span);
+                    value
+                }
+                _ => {
+                    let found = self.render(ret);
+                    self.error(
+                        span,
+                        format!("cannot use ? in a function that returns {found}"),
+                    );
+                    value
+                }
+            },
+            Node::Unbound => {
+                self.error(span, "cannot use ? in a function that returns unit");
+                self.error
+            }
+            _ => {
+                let found = self.render(inner_ty);
+                self.error(span, format!("cannot use ? on {found}"));
+                self.error
+            }
+        }
+    }
+
+    fn exhaustive(&mut self, ty: u32, arms: &[MatchArm], span: Span) {
+        if arms
+            .iter()
+            .any(|arm| arm.guard.is_none() && irrefutable(&arm.pattern))
+        {
+            return;
+        }
+        let missing: Vec<&str> = match self.node(ty) {
+            Node::Option(_) => {
+                let mut some = false;
+                let mut none = false;
+                for arm in arms.iter().filter(|arm| arm.guard.is_none()) {
+                    if let Pattern::Variant {
+                        adt: Adt::Option,
+                        variant,
+                        fields,
+                    } = &arm.pattern
+                    {
+                        if *variant == 0 && fields.iter().all(irrefutable) {
+                            some = true;
+                        }
+                        if *variant == 1 {
+                            none = true;
+                        }
+                    }
+                }
+                [(!some).then_some("Some"), (!none).then_some("None")]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            Node::Result(_, _) => {
+                let mut ok = false;
+                let mut err = false;
+                for arm in arms.iter().filter(|arm| arm.guard.is_none()) {
+                    if let Pattern::Variant {
+                        adt: Adt::Result,
+                        variant,
+                        fields,
+                    } = &arm.pattern
+                    {
+                        if *variant == 0 && fields.iter().all(irrefutable) {
+                            ok = true;
+                        }
+                        if *variant == 1 && fields.iter().all(irrefutable) {
+                            err = true;
+                        }
+                    }
+                }
+                [(!ok).then_some("Ok"), (!err).then_some("Err")]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            Node::Enum(index) => {
+                let names: Vec<String> = self
+                    .chunk
+                    .enums
+                    .get(index as usize)
+                    .map(|def| {
+                        def.variants
+                            .iter()
+                            .map(|variant| variant.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut covered = vec![false; names.len()];
+                for arm in arms.iter().filter(|arm| arm.guard.is_none()) {
+                    if let Pattern::Variant {
+                        adt: Adt::Enum(found),
+                        variant,
+                        fields,
+                    } = &arm.pattern
+                    {
+                        if *found == index && fields.iter().all(irrefutable) {
+                            if let Some(slot) = covered.get_mut(*variant as usize) {
+                                *slot = true;
+                            }
+                        }
+                    }
+                }
+                return if covered.iter().all(|item| *item) {
+                } else {
+                    let missing = names
+                        .iter()
+                        .zip(&covered)
+                        .filter_map(|(name, covered)| (!covered).then_some(name.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.error(
+                        span,
+                        format!("non-exhaustive match: missing variant {missing}"),
+                    );
+                };
+            }
+            Node::Bool => {
+                let mut yes = false;
+                let mut no = false;
+                for arm in arms.iter().filter(|arm| arm.guard.is_none()) {
+                    match &arm.pattern {
+                        Pattern::LitBool(true) => yes = true,
+                        Pattern::LitBool(false) => no = true,
+                        _ => {}
+                    }
+                }
+                if yes && no {
+                    return;
+                }
+                self.error(span, "non-exhaustive match: missing variant bool");
+                return;
+            }
+            _ => {
+                self.error(span, "non-exhaustive match");
+                return;
+            }
+        };
+        if !missing.is_empty() {
+            self.error(
+                span,
+                format!(
+                    "non-exhaustive match: missing variant {}",
+                    missing.join(", ")
+                ),
+            );
         }
     }
 
@@ -1150,6 +1723,21 @@ fn arith_verb(op: BinaryOp) -> &'static str {
         BinaryOp::Eq | BinaryOp::NotEq => "compare",
         BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => "order",
         BinaryOp::And | BinaryOp::Or => "combine",
+    }
+}
+
+fn comparable_value(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::Array(_) | Node::Struct(_) | Node::Enum(_) | Node::Option(_) | Node::Result(_, _)
+    )
+}
+
+fn irrefutable(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Wild | Pattern::Bind(_) => true,
+        Pattern::Struct { fields, .. } => fields.iter().all(|(_, field)| irrefutable(field)),
+        _ => false,
     }
 }
 

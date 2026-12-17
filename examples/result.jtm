@@ -1,0 +1,15 @@
+fn parse(s: str) -> Result<int, str> {
+  if s == "3" { Ok(3) } else { Err("no") }
+}
+fn double(s: str) -> Result<int, str> {
+  let n = parse(s)?;
+  Ok(n + n)
+}
+match double("3") {
+  Ok(n) => print(n),
+  Err(e) => print(e),
+}
+match double("x") {
+  Ok(n) => print(n),
+  Err(e) => print(e),
+}

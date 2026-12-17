@@ -4,7 +4,7 @@
 
 - [x] M0.1 — Tree-walk core: literals, operators, `let`, assignment, blocks, `if`, `while`, functions, `return`, `print`, name resolution, diagnostics, REPL.
 - [x] M0.2 — Static types and core data: `int`, `float`, `bool`, `str`, `unit`, arrays, function types, local inference, `for`, `break`, `continue`, string index/slice/interpolation, array literals and index assignment.
-- [ ] M0.3 — Structs, enums, and pattern matching.
+- [x] M0.3 — Structs, enums, and pattern matching. `struct` fields and methods, `enum` payloads, `Option<T>`, `Result<T, E>`, exhaustive `match` with guards, and `?`.
 - [ ] M0.4 — Closures, generics, and modules.
 - [ ] M0.5 — Standard library and real programs.
 - [ ] M0.6 — Bytecode VM and differential testing.
@@ -59,7 +59,7 @@ range     = expr ".." expr
 atom      = float | "[" [expr {"," expr}] "]" | interpolated-string
 ```
 
-`for`, `break`, and `continue` apply to `while` and `for`. A `break` or `continue` outside a loop is a static error. Float literals have digits on both sides of the dot (`1.0`). `"...{expr}..."` is string interpolation; `{{` and `}}` are literal braces. Indexing a string yields a one-character string. Indexing or slicing an array yields an element or a new array. Only array indexes may be assigned.
+`for`, `break`, and `continue` apply to `while` and `for`. A `break` or `continue` outside a loop is a static error. Float literals have digits on both sides of the dot (`1.0`). `"...{expr}..."` is string interpolation; `{{` and `}}` are literal braces. Indexing a string yields a one-character string. Indexing or slicing an array yields an element or a new array. Array indexes and struct fields may be assigned.
 
 ## M0.3 grammar
 
@@ -82,8 +82,7 @@ pattern = "_" | literal | ident | construct-pat | struct-pat
 
 ## Known limitations
 
-- No structs, enums, or `match` (M0.3).
-- No closures, generics, or multi-file modules (M0.4).
+- No closures, user-written generics, or multi-file modules (M0.4). `Option<T>` and `Result<T, E>` are the only generic types. A method is not itself a value.
 - The only built-in is `print` (M0.5).
 - The only backend is the tree-walk interpreter (M0.6).
 - There is no formatter, check-only mode, test runner, or language server (M0.7).

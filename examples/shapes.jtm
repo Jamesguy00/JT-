@@ -1,0 +1,21 @@
+struct Point {
+  x: int,
+  y: int,
+  fn dist(self) -> int { self.x * self.x + self.y * self.y }
+}
+enum Shape {
+  Dot,
+  Circle(int),
+  Rect(int, int),
+}
+fn area(s: Shape) -> int {
+  match s {
+    Shape::Dot => 0,
+    Shape::Circle(r) => r * r,
+    Shape::Rect(w, h) => w * h,
+  }
+}
+let p = Point { x: 3, y: 4 };
+print(p.dist());
+print(area(Shape::Circle(3)));
+print(area(Shape::Rect(2, 5)));
