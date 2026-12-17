@@ -2,7 +2,8 @@
 //!
 //! A [`Session`] keeps globals and functions between chunks, which is what
 //! the REPL needs. Each chunk is parsed, name-resolved, type-checked, and
-//! then executed. A failed chunk does not keep the bindings it introduced.
+//! then executed on the bytecode VM. A failed chunk does not keep the bindings
+//! it introduced.
 
 #![forbid(unsafe_code)]
 
@@ -291,6 +292,19 @@ impl Session {
     /// Type-check a file and the files it imports. Nothing is executed.
     pub fn check_file(&mut self, path: &Path) -> Result<(), EvalError> {
         self.load_file(path, false).map(|_| ())
+    }
+
+    /// Type-check `source` as a file that lives in `dir`. Imports load from
+    /// `dir`. Nothing runs. A successful check installs names into this
+    /// session, so each unsaved buffer should be checked on a fresh session.
+    pub fn check_text(&mut self, source: &str, dir: &Path) -> Vec<Diagnostic> {
+        match self.analyze(source, dir, false) {
+            Ok(_) => Vec::new(),
+            Err(EvalError::Diagnostics(items)) => items,
+            Err(EvalError::Runtime(error)) => {
+                vec![Diagnostic::error(error.span, error.message())]
+            }
+        }
     }
 
     /// Run a file. `import` paths are resolved relative to that file.
@@ -1026,6 +1040,20 @@ mod tests {
             value("fn first(items: [int]) -> Option<int> { if items == [] { None } else { Some(items[0]) } } match first([4]) { Some(n) => n, None => 0, }"),
             Value::Int(4)
         );
+    }
+
+    #[test]
+    fn check_text_reports_types_without_running() {
+        let mut session = Session::new();
+        let items = session.check_text("print(\"nope\");\nlet n: int = true;\n", Path::new("."));
+        assert!(
+            items.iter().any(|item| item.message.contains("type error")),
+            "{items:?}"
+        );
+        assert!(items.iter().all(|item| !item.help.is_empty()));
+        assert!(session.output().is_empty(), "{}", session.output());
+        let mut clean = Session::new();
+        assert!(clean.check_text("let n = 1;\n", Path::new(".")).is_empty());
     }
 
     #[test]

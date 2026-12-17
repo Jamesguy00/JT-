@@ -1,4 +1,5 @@
-//! `jtminus` runs, type-checks, tests, or formats a `.jtm` file, or starts a REPL.
+//! `jtminus` runs, type-checks, tests, or formats a `.jtm` file, serves a
+//! language server, or starts a REPL.
 
 #![forbid(unsafe_code)]
 
@@ -11,6 +12,8 @@ use std::process::ExitCode;
 use jtminus_eval::{Output, Session, Value};
 use jtminus_syntax::{format_source, render, Diagnostic};
 
+mod lsp;
+
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
@@ -19,6 +22,7 @@ fn main() -> ExitCode {
         Some("check") => file_command(args.next(), args.next(), false),
         Some("test") => test_command(args.next(), args.next()),
         Some("fmt") => fmt_command(args.next(), args.next()),
+        Some("lsp") => lsp_command(args.next()),
         Some("--help") | Some("-h") => {
             usage();
             ExitCode::SUCCESS
@@ -51,6 +55,15 @@ fn usage() {
     eprintln!("       jtminus check <file.jtm>");
     eprintln!("       jtminus test <file.jtm>");
     eprintln!("       jtminus fmt <file.jtm>");
+    eprintln!("       jtminus lsp");
+}
+
+fn lsp_command(extra: Option<String>) -> ExitCode {
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    lsp::serve()
 }
 
 fn test_command(path: Option<String>, extra: Option<String>) -> ExitCode {

@@ -164,6 +164,8 @@ A chunk that fails to parse, resolve, type-check, or run does not keep the bindi
 
 `jtminus fmt file.jtm` parses the file and writes it back in a stable layout: two-space indents, spaces around operators, and a trailing newline. `//` comments that are outside strings are kept. Running `jtminus fmt` again does not change the file. A syntax error is printed and the file is left as it was.
 
+`jtminus lsp` reads Language Server Protocol messages from standard input. Each message is `Content-Length: N` and then N bytes of JSON. The server answers `initialize` with full-document sync and hover, publishes `textDocument/publishDiagnostics` when a document opens or changes, and answers `textDocument/hover` when the cursor is on an error. The diagnostic message is the same sentence `jtminus check` prints, followed by `help:` and the fix. `shutdown` then `exit` ends the process. A request the server does not handle returns a null result.
+
 With no arguments, `jtminus` reads entries from standard input. The prompt is `> `. An entry may span lines until braces, parentheses, and strings are closed. A non-unit value is printed. Bindings and functions survive across entries.
 
 Display forms: integers in decimal, floats in their decimal form, `true` and `false`, string contents, `()`, arrays as `[1, 2, 3]`, and ranges as `0..10`.

@@ -18,7 +18,7 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 - Functions, methods, and closures that capture by value.
 - `import "file.jtm";`, loaded once, with cycles rejected.
 - Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `map`, `insert`, `get`, and `keys`. File failures are `Result` values. `Map<K, V>` keeps keys in insertion order.
-- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, and `jtminus fmt`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure.
+- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics to an editor and answers a hover on the error.
 - A bytecode VM runs programs. It agrees with the tree-walk interpreter, including the 64-frame call limit.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 
@@ -26,9 +26,9 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 
 These are the gaps between the interpreter and the language above. The order is the build order.
 
-1. **Editor support, then a larger program.** A language server, then a substantial JT- program that uses files, maps, and tests. Self-hosting follows that program.
+1. **A larger program, then self-hosting.** A substantial JT- program that uses files, maps, and tests. Self-hosting the implementation follows that program.
 
-The next piece of work is a small language server, then a larger program written in JT-.
+The next piece of work is a larger program written in JT-.
 
 ## A first program
 
@@ -53,6 +53,7 @@ cargo run -p jtminus-cli -- run examples/arithmetic.jtm
 cargo run -p jtminus-cli -- check examples/words.jtm
 cargo run -p jtminus-cli -- test examples/tests.jtm
 cargo run -p jtminus-cli -- fmt examples/tests.jtm
+cargo run -p jtminus-cli -- lsp
 cargo run -p jtminus-cli
 ```
 
@@ -64,8 +65,8 @@ With no arguments, `jtminus` starts a REPL. The prompt is `> `.
 | --- | --- |
 | `jtminus-syntax` | Spans, lexer, arena-backed AST, parser, diagnostics |
 | `jtminus-resolve` | Names and the type checker |
-| `jtminus-eval` | Tree-walk interpreter |
-| `jtminus-cli` | `jtminus` binary and REPL |
+| `jtminus-eval` | Bytecode VM and the tree-walk reference |
+| `jtminus-cli` | `jtminus` binary, REPL, and language server |
 
 ## Checks
 

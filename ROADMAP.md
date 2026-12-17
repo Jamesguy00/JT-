@@ -14,18 +14,19 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Strings and maps. `split`, `join`, `contains`, `trim`, and `Map<K, V>` with `map`, `insert`, `get`, and `keys`. `examples/words.jtm` counts words.
 - [x] Tooling commands. `jtminus check` type-checks a file and its imports without running them. `jtminus test` runs every `fn test_...()` and continues after a failure. `jtminus fmt` rewrites a file in a stable layout and keeps `//` comments. `examples/tests.jtm` is a small suite.
 - [x] Bytecode VM. `jtminus run`, the REPL, and `jtminus test` execute compiled bytecode. Differential tests compare it with the tree walk on every example and on the 64-frame limit.
+- [x] Language server. `jtminus lsp` speaks JSON-RPC on standard input. It publishes the diagnostics from `jtminus check`, including the `help:` line, and answers hover on an error.
 
-That is a typed language with files, strings, maps, tests, formatting, and a bytecode runtime. It is not the finished language.
+That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, and an editor connection. It is not the finished language.
 
 ## Still to build
 
 Work proceeds in this order. Each item should land with tests, an example, and an update to `SPEC.md`.
 
-1. **Editor support, then larger programs.** A small language server. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
+1. **A larger program, then self-hosting.** A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
 
 ## Design decisions
 
-- The pipeline is parse, resolve names, type-check, then execute. `TypeChecker` is the type-checking seam. `Backend` is the execution seam: the tree-walk interpreter is the reference, and a later bytecode VM must match it.
+- The pipeline is parse, resolve names, type-check, then execute. `TypeChecker` is the type-checking seam. `Backend` is the execution seam: the tree-walk interpreter is the reference, and the bytecode VM matches it.
 - Names are resolved to slots before types are checked. Inference is local and monomorphic: unannotated `let` bindings and parameters take their type from the expressions that use them. `print` and `str` accept any type.
 - Values are copied, including captures. The type checker does not track borrows or lifetimes. Methods and named functions are not values; a closure wraps a named function when it must be passed.
 - Diagnostics carry a byte span, a source line with carets, and a `help:` sentence. Runtime failures stay structured (`division by zero`, overflow, index bounds, call-stack overflow, `assertion failed`, `invalid integer`) and use the same renderer.
@@ -116,6 +117,6 @@ These are the present gaps. The build order is in "Still to build".
 - A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
 - Closures do not take their own type parameters.
 - A map is a value built with `map` and `insert`. It is not a literal, and `for` walks `keys(map)` rather than the map itself.
-- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. There is no language server. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
+- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` publishes diagnostics and hover text. It does not complete names or jump to a definition. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.
 - The REPL prints `> ` before each read, including once more when input ends.

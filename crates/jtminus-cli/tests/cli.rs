@@ -185,6 +185,45 @@ fn runs_tests_and_formats_a_file() {
     let _ = fs::remove_file(&messy);
 }
 
+fn lsp_frame(json: &str) -> String {
+    format!("Content-Length: {}\r\n\r\n{json}", json.len())
+}
+
+#[test]
+fn serves_diagnostics_over_lsp() {
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/bad.jtm","languageId":"jtminus","version":1,"text":"let n: int = true;\n"}}}"#;
+    let hover = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"position":{"line":0,"character":14}}}"#;
+    let change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"contentChanges":[{"text":"let n = 1;\n"}]}}"#;
+    let hover_clean = r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"position":{"line":0,"character":0}}}"#;
+    let shutdown = r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#;
+    let exit = r#"{"jsonrpc":"2.0","method":"exit"}"#;
+    let mut stdin = String::new();
+    for message in [init, open, hover, change, hover_clean, shutdown, exit] {
+        stdin.push_str(&lsp_frame(message));
+    }
+    let output = jtminus(&["lsp"], Some(&stdin));
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).is_empty());
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("\"textDocumentSync\":1"), "{stdout}");
+    assert!(stdout.contains("\"hoverProvider\":true"), "{stdout}");
+    assert!(
+        stdout.contains("textDocument/publishDiagnostics"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("type error"), "{stdout}");
+    assert!(stdout.contains("help:"), "{stdout}");
+    assert!(stdout.contains("\"id\":2"), "{stdout}");
+    assert!(
+        stdout.contains("\"contents\":{\"kind\":\"plaintext\",\"value\":\"type error"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"diagnostics\":[]"), "{stdout}");
+    assert!(stdout.contains("\"id\":4,\"result\":null"), "{stdout}");
+    assert!(stdout.contains("\"id\":3,\"result\":null"), "{stdout}");
+}
+
 #[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
