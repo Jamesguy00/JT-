@@ -1,0 +1,9 @@
+[package]
+name = "jtplus-diag"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Diagnostic rendering for the JT+ compiler"
+
+[dependencies]
+jtplus-span = { path = "../jtplus-span" }

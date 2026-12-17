@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/jtplus-span",
+    "crates/jtplus-diag",
+    "crates/jtplus-syntax",
+    "crates/jtplus-resolve",
+    "crates/jtplus-eval",
+    "crates/jtplus-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false

@@ -1,0 +1,11 @@
+[package]
+name = "jtplus-resolve"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Name resolution and type checking for JT+"
+
+[dependencies]
+jtplus-diag = { path = "../jtplus-diag" }
+jtplus-span = { path = "../jtplus-span" }
+jtplus-syntax = { path = "../jtplus-syntax" }
