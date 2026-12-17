@@ -26,6 +26,10 @@ A map literal is `map{ key: value, ... }`. Pairs stay in source order. A repeate
 
 An import path is relative to the importing file. A path that names a file is that file. A path with no extension tries `path.jtm` and then `path/mod.jtm`. There is no package search path yet. Calls to imported functions check the parameter and return types from the imported signature.
 
+## Surface syntax
+
+The spelling of the language is open. `docs/SYNTAX-PROPOSAL.md` gives three directions: Seal, Ribbon, and Toggle. The recommendation written there is Seal. It is not locked. Numbers, copying, and the lack of macros stay as written above, whichever spelling is chosen.
+
 ## Editor
 
 `jtminus lsp` completes names that are visible at the cursor and jumps to a definition in the same file. A name brought in from another file can be completed. Its definition is not in this buffer, so go to definition has no location for it.
