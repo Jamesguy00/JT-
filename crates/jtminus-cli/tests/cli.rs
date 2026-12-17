@@ -254,7 +254,7 @@ fn runs_the_tiny_language() {
     assert!(tested.status.success(), "{}", text(&tested.stderr));
     let stdout = text(&tested.stdout);
     assert!(stdout.contains("ok test_sample_file"), "{stdout}");
-    assert!(stdout.contains("13 passed, 0 failed"), "{stdout}");
+    assert!(stdout.contains("14 passed, 0 failed"), "{stdout}");
     let ran = jtminus(&["run", example("tiny_run.jtm").to_str().unwrap()], None);
     assert!(ran.status.success(), "{}", text(&ran.stderr));
     assert_eq!(text(&ran.stdout), "64\n");

@@ -326,6 +326,7 @@ fn decode_escape(
     };
     let decoded = match escaped {
         b'n' => '\n',
+        b'r' => '\r',
         b't' => '\t',
         b'\\' => '\\',
         b'"' => '"',
@@ -409,9 +410,9 @@ mod tests {
 
     #[test]
     fn lexes_string_escapes_and_skips_comments() {
-        let tokens = lex("note a remark\n\"hi\\n\\t\\\"\\\\\"").unwrap();
+        let tokens = lex("note a remark\n\"hi\\n\\r\\t\\\"\\\\\"").unwrap();
         match &tokens[0].kind {
-            TokenKind::Str(value) => assert_eq!(value, "hi\n\t\"\\"),
+            TokenKind::Str(value) => assert_eq!(value, "hi\n\r\t\"\\"),
             other => panic!("expected string, got {other:?}"),
         }
     }

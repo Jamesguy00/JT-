@@ -19,7 +19,7 @@ real    = digit+ "." digit+
 text    = '"' { text-piece } '"'
 ```
 
-A text piece is an escape (`\n`, `\t`, `\"`, `\\`), a literal character other than `"`, `\`, or newline, a doubled brace (`{{` or `}}`), or an interpolation `{ expr }`. An unknown escape, a raw newline, or an unclosed quote is an error. An integer that does not fit in `i64` is an error. `1.` is the integer `1` and a sentence period. `1..2` is an integer, `..`, and an integer. `1.5` is a real. `.name` with no space is a closer. A bare `.` is a period. `'s` is a field.
+A text piece is an escape (`\n`, `\r`, `\t`, `\"`, `\\`), a literal character other than `"`, `\`, or newline, a doubled brace (`{{` or `}}`), or an interpolation `{ expr }`. An unknown escape, a raw newline, or an unclosed quote is an error. An integer that does not fit in `i64` is an error. `1.` is the integer `1` and a sentence period. `1..2` is an integer, `..`, and an integer. `1.5` is a real. `.name` with no space is a closer. A bare `.` is a period. `'s` is a field.
 
 Keywords include `task`, `hold`, `redo`, `yield`, `ask`, `else`, `repeat`, `while`, `each`, `in`, `skip`, `leave`, `form`, `choice`, `pick`, `open`, `shared`, `show`, `slot`, `arm`, `case`, `of`, `with`, `sharing`, `do`, `when`, `yes`, `no`, `or`, `back`, `to`, `whole`, `real`, `flag`, `text`, `none`, `list`, `table`, `maybe`, `outcome`, `got`, `miss`, `done`, and `stuck`. A type word, and `skip` or `leave` when they are not followed by `.`, can also be a name. `note` always starts a comment.
 

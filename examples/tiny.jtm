@@ -1,8 +1,9 @@
 note A small expression language, written in JT-.
 note
 note A program is numbers, the operators + - * /, parentheses, names, and
-note `let name = expr`. `//` comments are skipped. `eval_program` returns
-note `Ok(n)` or `Err(message)`. `examples/tiny_run.jtm` reads
+note `let name = expr`. `//` comments are skipped. A carriage return is a space,
+note so a Windows file parses the same way. `eval_program` returns
+note `done of n` or `stuck of message`. `examples/tiny_run.jtm` reads
 note `examples/sample.tiny` and prints the number it computes.
 form Step.
   slot value: whole.
@@ -35,7 +36,7 @@ task skip (text: text, at: whole) whole.
   hold i = at.
   repeat while i < len(text).
     hold ch = text[i].
-    ask ch == " " || ch == "\n" || ch == "\t".
+    ask ch == " " || ch == "\n" || ch == "\r" || ch == "\t".
       redo i = i + 1.
     else ask ch == "/" && i + 1 < len(text) && text[i + 1] == "/".
       redo i = i + 2.
@@ -273,6 +274,9 @@ task test_missing_paren ().
       assert(contains(e, ")")).
   .pick
 .test_missing_paren
+task test_crlf ().
+  assert(must("let price = 20\r\nlet qty = 3\r\nprice * qty + 4") == 64).
+.test_crlf
 task test_sample_file ().
   pick read("sample.tiny").
     case done of text.

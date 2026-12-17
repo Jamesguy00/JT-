@@ -729,6 +729,7 @@ impl Printer<'_> {
                             '\\' => self.push("\\\\"),
                             '"' => self.push("\\\""),
                             '\n' => self.push("\\n"),
+                            '\r' => self.push("\\r"),
                             '\t' => self.push("\\t"),
                             '{' => self.push("{{"),
                             '}' => self.push("}}"),
@@ -824,6 +825,7 @@ fn escape(text: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             other => out.push(other),
         }
