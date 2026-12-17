@@ -1,6 +1,6 @@
 # JT- language specification
 
-This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.5 is current. `ROADMAP.md` lists what comes next.
+This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.5 is the latest implemented slice. `README.md` states the language goal, and `ROADMAP.md` lists what is done and what is still to build.
 
 ## Source
 

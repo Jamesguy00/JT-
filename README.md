@@ -1,19 +1,38 @@
 # JT-
 
-JT- is a small programming language. Milestone 0.1 is a tree-walk interpreter with a lexer, a Pratt parser, name resolution, and evaluation. Source files use the `.jtm` extension.
+JT- is a general-purpose programming language. A learner should be able to read a program and understand an error the first time they see it. A programmer should be able to write real programs in JT- alone: typed functions, collections, strings, files, errors, modules, a REPL, and a way to run files and tests.
 
-Static type checking is not in this milestone. Name resolution already replaces names with symbol ids, which is the seam a type checker can use next.
+The tree-walk interpreter in this repository is the start of that language. `SPEC.md` describes what runs today. `ROADMAP.md` lists what is done and what is still to build.
 
-## Layout
+## Goal
 
-| Crate | Role |
-| --- | --- |
-| `jtminus-syntax` | Spans, lexer, arena-backed AST, parser, diagnostics |
-| `jtminus-resolve` | Lexical scopes and name resolution |
-| `jtminus-eval` | Tree-walk interpreter |
-| `jtminus-cli` | `jtminus` binary and REPL |
+- **Readable syntax.** Programs use `fn`, `let`, `if`, `for`, `struct`, and `match`. Types may be written down, and short programs can leave them to inference.
+- **Errors that teach.** A message names the line, says what went wrong, and suggests a concrete fix.
+- **A complete toolbox.** Types, functions, control flow, modules, error handling, collections, strings, file I/O, a standard library, a REPL, and commands for running files and tests.
+- **Check first, then run.** Type errors are reported before a program runs. Values are copied. The type checker tracks types, not borrows or lifetimes.
 
-## Language
+## What works today
+
+- Types: `int`, `float`, `bool`, `str`, `unit`, arrays, function types, structs, enums, `Option<T>`, `Result<T, E>`, and generic functions, structs, and enums.
+- Control flow: `if`, `while`, `for`, `break`, `continue`, exhaustive `match`, and `?`.
+- Functions, methods, and closures that capture by value.
+- `import "file.jtm";`, loaded once, with cycles rejected.
+- Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert`.
+- `jtminus run file.jtm`, and a REPL when `jtminus` is started with no arguments.
+- Diagnostics that show the file, line, column, and the source line.
+
+## Still to build
+
+These are the gaps between the interpreter and the language above. The order is the build order.
+
+1. **Errors a beginner can act on.** Messages today name a mismatch (`cannot add ? and int`) and stop. Each one should explain the rule and a fix.
+2. **Files, strings, and maps.** Programs cannot read or write files. Strings have index, slice, interpolation, and `+`. There is no map type. `push` only grows arrays.
+3. **Tests and checking as commands.** There is no `jtminus test`, `jtminus check`, or formatter.
+4. **A faster runtime** that matches the tree walk, then editor support.
+
+File I/O, a map type, and teaching errors are the next work. A bytecode VM and a language server come after the language can express ordinary programs.
+
+## A first program
 
 ```jtm
 fn fib(n) {
@@ -27,17 +46,26 @@ fn fib(n) {
 print(fib(10));
 ```
 
-Literals are 64-bit integers, floats (`1.5`), `true`, `false`, arrays (`[1, 2]`), and double-quoted strings (`\n`, `\t`, `\"`, `\\`, and `{expr}` interpolation). `//` comments run to the end of the line. Types are `int`, `float`, `bool`, `str`, `unit`, `[T]`, and `fn(A) -> R`. Annotations are optional; unannotated names are inferred. `let` binds a name, assignment updates a variable or an array index, and `{ ... }` is a block expression. `if`, `while`, and `for` control flow. `break` and `continue` apply to loops. A function returns its last expression, or `return expr;`. `print` writes one value and a newline. `len`, `push`, `abs`, `min`, `max`, `str`, `int`, and `assert` are built in. `struct` and `enum` define data, `match` takes it apart, and `?` returns `None` or `Err` early. Closures are `fn` expressions, items may take type parameters, and `import "file.jtm";` loads another file. The full grammar is in `SPEC.md`.
+`examples/fibonacci.jtm` is that program. `examples/sieve.jtm` builds the primes below 30 with arrays, `push`, and `len`. `examples/shapes.jtm`, `examples/result.jtm`, and `examples/option.jtm` show structs, enums, and `?`.
 
 ## Commands
 
 ```bash
 cargo run -p jtminus-cli -- run examples/arithmetic.jtm
-cargo run -p jtminus-cli -- run examples/fibonacci.jtm
+cargo run -p jtminus-cli -- run examples/sieve.jtm
 cargo run -p jtminus-cli
 ```
 
 With no arguments, `jtminus` starts a REPL. The prompt is `> `.
+
+## Layout
+
+| Crate | Role |
+| --- | --- |
+| `jtminus-syntax` | Spans, lexer, arena-backed AST, parser, diagnostics |
+| `jtminus-resolve` | Names and the type checker |
+| `jtminus-eval` | Tree-walk interpreter |
+| `jtminus-cli` | `jtminus` binary and REPL |
 
 ## Checks
 
