@@ -1,4 +1,4 @@
-//! `jtminus` runs a `.jtm` file, or starts a REPL when given no arguments.
+//! `jtminus` runs or type-checks a `.jtm` file, or starts a REPL when given no arguments.
 
 #![forbid(unsafe_code)]
 
@@ -13,17 +13,8 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         None => repl(),
-        Some("run") => {
-            let Some(path) = args.next() else {
-                usage();
-                return ExitCode::from(2);
-            };
-            if args.next().is_some() {
-                usage();
-                return ExitCode::from(2);
-            }
-            run_file(&path)
-        }
+        Some("run") => file_command(args.next(), args.next(), true),
+        Some("check") => file_command(args.next(), args.next(), false),
         Some("--help") | Some("-h") => {
             usage();
             ExitCode::SUCCESS
@@ -35,8 +26,43 @@ fn main() -> ExitCode {
     }
 }
 
+fn file_command(path: Option<String>, extra: Option<String>, execute: bool) -> ExitCode {
+    let Some(path) = path else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    if execute {
+        run_file(&path)
+    } else {
+        check_file(&path)
+    }
+}
+
 fn usage() {
     eprintln!("usage: jtminus run <file.jtm>");
+    eprintln!("       jtminus check <file.jtm>");
+}
+
+fn check_file(path: &str) -> ExitCode {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("error: could not read {path}: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut session = Session::with_output(Output::Inherit);
+    match session.check_file(std::path::Path::new(path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprint!("{}", error.render(path, &source));
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_file(path: &str) -> ExitCode {

@@ -158,7 +158,7 @@ A chunk that fails to parse, resolve, type-check, or run does not keep the bindi
 
 ## Programs and the REPL
 
-`jtminus run file.jtm` executes one chunk. The final value is not printed. `print` writes the display form and a newline. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
+`jtminus run file.jtm` executes one chunk. The final value is not printed. `print` writes the display form and a newline. `jtminus check file.jtm` type-checks that file and the files it imports, and does not run them. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
 
 With no arguments, `jtminus` reads entries from standard input. The prompt is `> `. An entry may span lines until braces, parentheses, and strings are closed. A non-unit value is printed. Bindings and functions survive across entries.
 

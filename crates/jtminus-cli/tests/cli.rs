@@ -127,6 +127,21 @@ fn repl_continues_after_a_syntax_error() {
 }
 
 #[test]
+fn check_reports_a_type_error_without_running() {
+    let path = std::env::temp_dir().join(format!("jtminus-check-{}.jtm", std::process::id()));
+    fs::write(&path, "print(1);\nlet n: int = true;\n").unwrap();
+    let output = jtminus(&["check", path.to_str().unwrap()], None);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("type error"));
+    assert!(text(&output.stdout).is_empty());
+    let words = jtminus(&["check", example("words.jtm").to_str().unwrap()], None);
+    assert!(words.status.success(), "{}", text(&words.stderr));
+    assert!(text(&words.stdout).is_empty());
+    assert!(text(&words.stderr).is_empty());
+    let _ = fs::remove_file(path);
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

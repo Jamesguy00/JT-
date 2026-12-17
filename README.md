@@ -25,7 +25,7 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 
 These are the gaps between the interpreter and the language above. The order is the build order.
 
-1. **Tests and checking as commands.** There is no `jtminus test`, `jtminus check`, or formatter.
+1. **Tests and formatting as commands.** `jtminus check` type-checks a file without running it. There is no `jtminus test` or formatter.
 2. **A faster runtime** that matches the tree walk, then editor support.
 
 `jtminus check`, `jtminus test`, and `jtminus fmt` are the next work. A bytecode VM and a language server come after those commands.
@@ -50,7 +50,7 @@ print(fib(10));
 
 ```bash
 cargo run -p jtminus-cli -- run examples/arithmetic.jtm
-cargo run -p jtminus-cli -- run examples/sieve.jtm
+cargo run -p jtminus-cli -- check examples/words.jtm
 cargo run -p jtminus-cli
 ```
 

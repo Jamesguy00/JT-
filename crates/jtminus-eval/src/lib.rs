@@ -266,8 +266,17 @@ impl Session {
         self.eval_in(source, &dir)
     }
 
+    /// Type-check a file and the files it imports. Nothing is executed.
+    pub fn check_file(&mut self, path: &Path) -> Result<(), EvalError> {
+        self.load_file(path, false).map(|_| ())
+    }
+
     /// Run a file. `import` paths are resolved relative to that file.
     pub fn eval_file(&mut self, path: &Path) -> Result<Value, EvalError> {
+        self.load_file(path, true)
+    }
+
+    fn load_file(&mut self, path: &Path, execute: bool) -> Result<Value, EvalError> {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         if self.loaded.contains(&path) {
             return Ok(Value::Unit);
@@ -280,7 +289,7 @@ impl Session {
         })?;
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         self.loading.push(path.clone());
-        let result = self.eval_in(&source, &dir);
+        let result = self.analyze(&source, &dir, execute);
         self.loading.pop();
         if result.is_ok() {
             self.loaded.insert(path);
@@ -288,7 +297,13 @@ impl Session {
         result
     }
 
-    fn load_import(&mut self, dir: &Path, import_path: &str, span: Span) -> Result<(), EvalError> {
+    fn load_import(
+        &mut self,
+        dir: &Path,
+        import_path: &str,
+        span: Span,
+        execute: bool,
+    ) -> Result<(), EvalError> {
         let child = dir.join(import_path);
         let path = child.canonicalize().unwrap_or(child);
         if self.loading.iter().any(|item| item == &path) {
@@ -308,7 +323,7 @@ impl Session {
         })?;
         let child_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         self.loading.push(path.clone());
-        let result = self.eval_in(&source, &child_dir);
+        let result = self.analyze(&source, &child_dir, execute);
         self.loading.pop();
         match result {
             Ok(_) => {
@@ -327,11 +342,15 @@ impl Session {
     }
 
     fn eval_in(&mut self, source: &str, dir: &Path) -> Result<Value, EvalError> {
+        self.analyze(source, dir, true)
+    }
+
+    fn analyze(&mut self, source: &str, dir: &Path, execute: bool) -> Result<Value, EvalError> {
         let ast = parse(source).map_err(|error| {
             EvalError::Diagnostics(vec![Diagnostic::error(error.span, error.message)])
         })?;
         for import in &ast.imports {
-            self.load_import(dir, &import.path, import.span)?;
+            self.load_import(dir, &import.path, import.span, execute)?;
         }
         let seed = ResolveSeed {
             bindings: self
@@ -347,8 +366,24 @@ impl Session {
         let chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
         // A chunk that fails type checking is not executed.
         jtminus_resolve::typecheck(&chunk).map_err(EvalError::Diagnostics)?;
+        if !execute {
+            self.install(&chunk);
+            return Ok(Value::Unit);
+        }
         self.env.base_dir = dir.to_path_buf();
         self.execute(&chunk)
+    }
+
+    fn install(&mut self, chunk: &ResolvedChunk) {
+        for (name, binding) in &chunk.new_bindings {
+            self.names.insert(name.clone(), *binding);
+        }
+        self.env.functions.extend(chunk.functions.iter().cloned());
+        self.env
+            .globals
+            .resize(chunk.global_count as usize, Value::Unit);
+        self.structs = chunk.structs.clone();
+        self.enums = chunk.enums.clone();
     }
 
     fn execute(&mut self, chunk: &ResolvedChunk) -> Result<Value, EvalError> {

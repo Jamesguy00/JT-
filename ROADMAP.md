@@ -19,7 +19,7 @@ That is a typed interpreter that can handle files, strings, and maps. It is the 
 
 Work proceeds in this order. Each item should land with tests, an example, and an update to `SPEC.md`.
 
-1. **Tooling.** `jtminus check` type-checks a file and does not run it. `jtminus test` runs `test` functions and reports failures. `jtminus fmt` formats a file. The REPL keeps working across all three.
+1. **Tooling.** `jtminus check` type-checks a file and the files it imports, and does not run them. `jtminus test` and `jtminus fmt` are still missing. The REPL keeps working.
 2. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
 3. **Editor support, then larger programs.** A small language server after `check` exists. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
 
