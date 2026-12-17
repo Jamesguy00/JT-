@@ -720,6 +720,26 @@ mod tests {
     }
 
     #[test]
+    fn errors_explain_the_fix_and_name_type_parameters() {
+        let source = "fn bad<T>(x: T) -> int { x + 1 }\n";
+        let error = run(source).unwrap_err();
+        let rendered = error.render("bad.jtm", source);
+        assert!(rendered.contains("cannot add T and int"), "{rendered}");
+        assert!(rendered.contains("= help:"), "{rendered}");
+        assert!(rendered.contains("both sides strings"), "{rendered}");
+        let source = "let = 1;\n";
+        let error = run(source).unwrap_err();
+        let rendered = error.render("bad.jtm", source);
+        assert!(rendered.contains("expected binding name"), "{rendered}");
+        assert!(rendered.contains("let n = 1;"), "{rendered}");
+        let source = "print(1 / 0);\n";
+        let error = run(source).unwrap_err();
+        let rendered = error.render("bad.jtm", source);
+        assert!(rendered.contains("division by zero"), "{rendered}");
+        assert!(rendered.contains("Check the divisor"), "{rendered}");
+    }
+
+    #[test]
     fn stdlib_measures_builds_and_converts() {
         let (value, output) = run("let items = push(push([], 3), -8);
              items = push(items, 5);

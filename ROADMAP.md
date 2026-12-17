@@ -9,6 +9,7 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] M0.3 — Structs, enums, and pattern matching. `struct` fields and methods, `enum` payloads, `Option<T>`, `Result<T, E>`, exhaustive `match` with guards, and `?`.
 - [x] M0.4 — Closures, generics, and modules. Anonymous `fn` values capture by value, functions and algebraic types take type parameters, and `import` loads a file once and rejects cycles.
 - [x] M0.5 — A first standard library. `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` sit beside `print`. `examples/sieve.jtm` finds primes.
+- [x] Teaching errors. Every diagnostic keeps its reason and adds a `help:` line with one concrete fix. A type parameter is printed by its name, so `x + 1` inside `fn bad<T>(x: T)` says `cannot add T and int`.
 
 That is a typed interpreter for small programs. It is the foundation, not the finished language.
 
@@ -16,19 +17,18 @@ That is a typed interpreter for small programs. It is the foundation, not the fi
 
 Work proceeds in this order. Each item should land with tests, an example, and an update to `SPEC.md`.
 
-1. **Teaching errors.** Every parse, resolve, type, and runtime message should say what went wrong and one way to fix it. A generic parameter should be printed by name, so `x + 1` inside `fn bad<T>(x: T)` says that `T` is not a number, and shows an annotation or a concrete type that would work. Messages today are a span plus a short reason, such as `cannot add ? and int`.
-2. **Files.** `read`, `write`, and line iteration, returning `Result` so a missing file is a value the program can `match`. Paths are explicit. Failures stay in the program instead of ending the process, except for `assert`.
-3. **Strings and collections.** `split`, `join`, `contains`, `trim`, and a `map` type with lookup, insert, and key iteration. Arrays stay the sequence type; `push` keeps returning a new array.
-4. **Tooling.** `jtminus check` type-checks a file and does not run it. `jtminus test` runs `test` functions and reports failures. `jtminus fmt` formats a file. The REPL keeps working across all three.
-5. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
-6. **Editor support, then larger programs.** A small language server after `check` exists. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
+1. **Files.** `read`, `write`, and line iteration, returning `Result` so a missing file is a value the program can `match`. Paths are explicit. Failures stay in the program instead of ending the process, except for `assert`.
+2. **Strings and collections.** `split`, `join`, `contains`, `trim`, and a `map` type with lookup, insert, and key iteration. Arrays stay the sequence type; `push` keeps returning a new array.
+3. **Tooling.** `jtminus check` type-checks a file and does not run it. `jtminus test` runs `test` functions and reports failures. `jtminus fmt` formats a file. The REPL keeps working across all three.
+4. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
+5. **Editor support, then larger programs.** A small language server after `check` exists. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
 
 ## Design decisions
 
 - The pipeline is parse, resolve names, type-check, then execute. `TypeChecker` is the type-checking seam. `Backend` is the execution seam: the tree-walk interpreter is the reference, and a later bytecode VM must match it.
 - Names are resolved to slots before types are checked. Inference is local and monomorphic: unannotated `let` bindings and parameters take their type from the expressions that use them. `print` and `str` accept any type.
 - Values are copied, including captures. The type checker does not track borrows or lifetimes. Methods and named functions are not values; a closure wraps a named function when it must be passed.
-- Diagnostics carry a byte span and render a source line with carets. New diagnostics also carry a fix sentence. Runtime failures stay structured (`division by zero`, overflow, index bounds, call-stack overflow, `assertion failed`, `invalid integer`) and use the same renderer.
+- Diagnostics carry a byte span, a source line with carets, and a `help:` sentence. Runtime failures stay structured (`division by zero`, overflow, index bounds, call-stack overflow, `assertion failed`, `invalid integer`) and use the same renderer.
 - Existing tests stay. A program that used to fail at run time with a type error fails at type-check time instead, and the test must still require that message and a span.
 - Integer ranges `start..end` exist so `for` has a useful iterator. They are exclusive at the end. Arrays and strings are also iterable.
 - One operand of a numeric operator may be an integer when the other is a float. The integer is promoted and the result is a float. No other implicit conversions.
@@ -113,7 +113,6 @@ A closure is a value of function type. It copies every outer binding it reads. `
 
 These are the present gaps. The build order is in "Still to build".
 
-- Error text names the problem and does not yet suggest a fix. A type parameter is rendered as `?`.
 - A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
 - Closures do not take their own type parameters.
 - There is no file I/O, no map type, and no string operations beyond index, slice, interpolation, `+`, `len`, and `str`.

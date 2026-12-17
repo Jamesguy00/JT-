@@ -19,18 +19,17 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 - `import "file.jtm";`, loaded once, with cycles rejected.
 - Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert`.
 - `jtminus run file.jtm`, and a REPL when `jtminus` is started with no arguments.
-- Diagnostics that show the file, line, column, and the source line.
+- Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 
 ## Still to build
 
 These are the gaps between the interpreter and the language above. The order is the build order.
 
-1. **Errors a beginner can act on.** Messages today name a mismatch (`cannot add ? and int`) and stop. Each one should explain the rule and a fix.
-2. **Files, strings, and maps.** Programs cannot read or write files. Strings have index, slice, interpolation, and `+`. There is no map type. `push` only grows arrays.
-3. **Tests and checking as commands.** There is no `jtminus test`, `jtminus check`, or formatter.
-4. **A faster runtime** that matches the tree walk, then editor support.
+1. **Files, strings, and maps.** Programs cannot read or write files. Strings have index, slice, interpolation, and `+`. There is no map type. `push` only grows arrays.
+2. **Tests and checking as commands.** There is no `jtminus test`, `jtminus check`, or formatter.
+3. **A faster runtime** that matches the tree walk, then editor support.
 
-File I/O, a map type, and teaching errors are the next work. A bytecode VM and a language server come after the language can express ordinary programs.
+File I/O and a map type are the next work. A bytecode VM and a language server come after the language can express ordinary programs.
 
 ## A first program
 

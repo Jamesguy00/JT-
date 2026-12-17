@@ -123,6 +123,8 @@ struct Cx<'a> {
     method_rets: HashMap<(u32, u32), u32>,
     /// Type-parameter name → rigid node, while checking one generic item.
     type_subst: HashMap<String, u32>,
+    /// Rigid node → the type parameter's name, so errors can say `T`.
+    rigid_names: HashMap<u32, String>,
     /// Struct index → rigid nodes for its type parameters.
     struct_rigids: HashMap<u32, Vec<u32>>,
     ret: Option<u32>,
@@ -149,6 +151,7 @@ impl<'a> Cx<'a> {
             sigs: HashMap::new(),
             method_rets: HashMap::new(),
             type_subst: HashMap::new(),
+            rigid_names: HashMap::new(),
             struct_rigids: HashMap::new(),
             ret: None,
             int: 0,
@@ -217,8 +220,10 @@ impl<'a> Cx<'a> {
         self.primitive(Node::Result(ok, err))
     }
 
-    fn rigid(&mut self, index: u32) -> u32 {
-        self.primitive(Node::Rigid(index))
+    fn rigid(&mut self, index: u32, name: &str) -> u32 {
+        let id = self.primitive(Node::Rigid(index));
+        self.rigid_names.insert(id, name.to_string());
+        id
     }
 
     fn struct_app(&mut self, index: u32, args: Vec<u32>) -> u32 {
@@ -472,7 +477,13 @@ impl<'a> Cx<'a> {
                     self.render_depth(ret, depth - 1)
                 )
             }
-            Node::Rigid(_) => "?".to_string(),
+            Node::Rigid(_) => {
+                let root = self.find(ty);
+                self.rigid_names
+                    .get(&root)
+                    .cloned()
+                    .unwrap_or_else(|| "type parameter".to_string())
+            }
             Node::StructApp { index, args } => self.render_app(index, &args, true, depth),
             Node::EnumApp { index, args } => self.render_app(index, &args, false, depth),
             Node::Struct(index) => self
@@ -560,7 +571,7 @@ impl<'a> Cx<'a> {
             self.type_subst.clear();
             let mut generics = Vec::new();
             for (index, name) in func.type_params.iter().enumerate() {
-                let rigid = self.rigid(index as u32);
+                let rigid = self.rigid(index as u32, name);
                 self.type_subst.insert(name.clone(), rigid);
                 generics.push(rigid);
             }
@@ -690,7 +701,7 @@ impl<'a> Cx<'a> {
             let names = self.chunk.structs[struct_index].type_params.clone();
             let mut rigids = Vec::new();
             for (index, name) in names.iter().enumerate() {
-                let rigid = self.rigid(index as u32);
+                let rigid = self.rigid(index as u32, name);
                 self.type_subst.insert(name.clone(), rigid);
                 rigids.push(rigid);
             }

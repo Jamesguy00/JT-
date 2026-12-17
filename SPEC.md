@@ -38,7 +38,7 @@ Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The in
 
 An `if` with `else` has the type of both branches, which must match. An `if` without `else` has type `unit`, and its then-branch must have type `unit`. A block's type is its trailing expression, or `unit`. `while` requires a `bool` condition. `for` accepts an array (the binding is the element), a string (the binding is `str`), or a range (the binding is `int`).
 
-Type errors are static. They name the span of the offending expression and are rendered with the source line and carets. A chunk that fails to type-check does not run.
+Type errors are static. They name the span of the offending expression and are rendered with the source line, carets, and a `help:` line that says one way to fix the problem. A type parameter is printed by its name, such as `T`. A chunk that fails to type-check does not run.
 
 ## Expressions
 
@@ -145,7 +145,7 @@ A chunk that fails to parse, resolve, type-check, or run does not keep the bindi
 
 ## Programs and the REPL
 
-`jtminus run file.jtm` executes one chunk. The final value is not printed. `print` writes the display form and a newline. Errors include the file name, line, column, source line, and carets. The process exits with status 1.
+`jtminus run file.jtm` executes one chunk. The final value is not printed. `print` writes the display form and a newline. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
 
 With no arguments, `jtminus` reads entries from standard input. The prompt is `> `. An entry may span lines until braces, parentheses, and strings are closed. A non-unit value is printed. Bindings and functions survive across entries.
 
