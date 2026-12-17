@@ -582,6 +582,9 @@ impl<'a> Parser<'a> {
                 if self.at(&TokenKind::ColonColon) {
                     return self.parse_qualified(name, token.span);
                 }
+                if name == "map" && self.at(&TokenKind::LBrace) {
+                    return self.parse_map_lit(token.span);
+                }
                 if allow_struct && self.at(&TokenKind::LBrace) {
                     return self.parse_struct_lit(name, token.span);
                 }
@@ -909,6 +912,19 @@ impl<'a> Parser<'a> {
 
     fn parse_closure(&mut self) -> Result<ExprId, SyntaxError> {
         let start = self.bump().span;
+        let type_params = self.parse_closure_type_params()?;
+        let saved_len = self.type_params.len();
+        self.type_params.extend(type_params.iter().cloned());
+        let result = self.finish_closure(start, type_params);
+        self.type_params.truncate(saved_len);
+        result
+    }
+
+    fn finish_closure(
+        &mut self,
+        start: Span,
+        type_params: Vec<String>,
+    ) -> Result<ExprId, SyntaxError> {
         self.expect(&TokenKind::LParen, "expected `(`")?;
         let mut params = Vec::new();
         if !self.at(&TokenKind::RParen) {
@@ -928,9 +944,68 @@ impl<'a> Parser<'a> {
         };
         let body = self.parse_block()?;
         let end = self.ast.expr(body).span;
+        Ok(self.ast.push_expr(
+            ExprKind::Closure {
+                type_params,
+                params,
+                ret,
+                body,
+            },
+            start.cover(end),
+        ))
+    }
+
+    /// Type parameters on `fn<T>(...)`. They do not consult the enclosing list,
+    /// so a closure may reuse a name from the function around it.
+    fn parse_closure_type_params(&mut self) -> Result<Vec<String>, SyntaxError> {
+        if !self.at(&TokenKind::Lt) {
+            return Ok(Vec::new());
+        }
+        self.bump();
+        let mut names = Vec::new();
+        if !self.at(&TokenKind::Gt) {
+            loop {
+                let token = self.expect_ident("expected type parameter")?;
+                let (name, span) = ident_of(token)?;
+                if names.iter().any(|found| found == &name) {
+                    return Err(SyntaxError::new(
+                        span,
+                        format!("duplicate type parameter `{name}`"),
+                    ));
+                }
+                names.push(name);
+                if self.eat(&TokenKind::Comma) {
+                    continue;
+                }
+                break;
+            }
+        }
+        self.expect(&TokenKind::Gt, "expected `>`")?;
+        Ok(names)
+    }
+
+    fn parse_map_lit(&mut self, start: Span) -> Result<ExprId, SyntaxError> {
+        self.expect(&TokenKind::LBrace, "expected `{`")?;
+        let mut pairs = Vec::new();
+        if !self.at(&TokenKind::RBrace) {
+            loop {
+                let key = self.parse_expr(0)?;
+                self.expect(&TokenKind::Colon, "expected `:`")?;
+                let value = self.parse_expr(0)?;
+                pairs.push((key, value));
+                if self.eat(&TokenKind::Comma) {
+                    if self.at(&TokenKind::RBrace) {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace, "expected `}`")?.span;
         Ok(self
             .ast
-            .push_expr(ExprKind::Closure { params, ret, body }, start.cover(end)))
+            .push_expr(ExprKind::MapLit(pairs), start.cover(end)))
     }
 
     fn parse_field_access_expr(&mut self, target: ExprId) -> Result<ExprId, SyntaxError> {

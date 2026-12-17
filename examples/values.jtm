@@ -1,0 +1,27 @@
+fn add(x: int, y: int) -> int {
+  x + y
+}
+struct Pair {
+  left: int,
+  right: int,
+  fn total(self) -> int {
+    self.left + self.right
+  }
+}
+let twice = add;
+print(twice(20, 22));
+let pair = Pair { left: 10, right: 5 };
+let total = pair.total;
+print(total());
+let id = fn<T>(x: T) -> T {
+  x
+};
+print(id(7));
+print("a" < "b");
+print("b" <= "b");
+let words = map{"b": 1, "a": 2};
+let seen = "";
+for key in words {
+  seen = seen + key;
+}
+print(seen);

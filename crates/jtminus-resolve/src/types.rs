@@ -83,6 +83,12 @@ enum Node {
     #[allow(dead_code)]
     Result(u32, u32),
     Map(u32, u32),
+    /// A generic function. `generics` are rigid nodes substituted at each call.
+    Scheme {
+        generics: Vec<u32>,
+        params: Vec<u32>,
+        ret: u32,
+    },
     /// A generic type parameter. It unifies only with itself.
     Rigid(u32),
     StructApp {
@@ -444,6 +450,45 @@ impl<'a> Cx<'a> {
                     ok
                 }
             }
+            (
+                Node::Scheme {
+                    generics,
+                    params,
+                    ret,
+                },
+                Node::Fun {
+                    params: expected_params,
+                    ret: expected_ret,
+                },
+            )
+            | (
+                Node::Fun {
+                    params: expected_params,
+                    ret: expected_ret,
+                },
+                Node::Scheme {
+                    generics,
+                    params,
+                    ret,
+                },
+            ) => {
+                let sig = Sig {
+                    params,
+                    ret,
+                    generics,
+                };
+                let (params, ret) = self.instantiate(&sig);
+                if params.len() != expected_params.len() {
+                    self.expected_found(span, a, b);
+                    return false;
+                }
+                let mut ok = true;
+                for (found, expected) in params.into_iter().zip(expected_params) {
+                    ok &= self.unify(found, expected, span);
+                }
+                ok &= self.unify(ret, expected_ret, span);
+                ok
+            }
             _ => {
                 self.expected_found(span, a, b);
                 false
@@ -489,6 +534,26 @@ impl<'a> Cx<'a> {
                 }
                 format!(
                     "fn({}) -> {}",
+                    parts.join(", "),
+                    self.render_depth(ret, depth - 1)
+                )
+            }
+            Node::Scheme {
+                generics,
+                params,
+                ret,
+            } => {
+                let names = generics
+                    .iter()
+                    .map(|generic| self.render_depth(*generic, depth - 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut parts = Vec::with_capacity(params.len());
+                for param in params {
+                    parts.push(self.render_depth(param, depth - 1));
+                }
+                format!(
+                    "fn<{names}>({}) -> {}",
                     parts.join(", "),
                     self.render_depth(ret, depth - 1)
                 )
@@ -622,7 +687,55 @@ impl<'a> Cx<'a> {
             }
             sigs.push(sig);
         }
+        for func in &self.chunk.extern_functions {
+            if self.sigs.contains_key(&func.index) {
+                continue;
+            }
+            let sig = self.signature(
+                &func.type_params,
+                &func.param_tys,
+                func.ret_ty.as_ref(),
+                func.span,
+                &[],
+            );
+            self.sigs.insert(func.index, sig);
+        }
         sigs
+    }
+
+    fn signature(
+        &mut self,
+        type_params: &[String],
+        param_tys: &[Option<TypeExpr>],
+        ret_ty: Option<&TypeExpr>,
+        span: Span,
+        param_spans: &[Span],
+    ) -> Sig {
+        self.type_subst.clear();
+        let mut generics = Vec::new();
+        for (index, name) in type_params.iter().enumerate() {
+            let rigid = self.rigid(index as u32, name);
+            self.type_subst.insert(name.clone(), rigid);
+            generics.push(rigid);
+        }
+        let params = param_tys
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| match ty {
+                Some(ty) => self.lower_type(ty, param_spans.get(index).copied().unwrap_or(span)),
+                None => self.fresh(),
+            })
+            .collect();
+        let ret = match ret_ty {
+            Some(ty) => self.lower_type(ty, span),
+            None => self.fresh(),
+        };
+        self.type_subst.clear();
+        Sig {
+            params,
+            ret,
+            generics,
+        }
     }
 
     fn lower_type(&mut self, ty: &TypeExpr, span: Span) -> u32 {
@@ -1011,18 +1124,36 @@ impl<'a> Cx<'a> {
             } => self.method_call(receiver, struct_index, method, &args, span),
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, &arms, span),
             ExprKind::Try(inner) => self.try_expr(inner, span),
+            ExprKind::Function(index) => self.function_ty(index),
+            ExprKind::MethodValue {
+                receiver,
+                struct_index,
+                method,
+            } => self.method_value_ty(receiver, struct_index, method, span),
+            ExprKind::MapLit(pairs) => self.map_lit(&pairs, span, expected),
             ExprKind::Closure {
+                type_params,
                 params,
                 ret,
                 body,
                 captures,
                 ..
-            } => self.closure_ty(&params, ret.as_ref(), body, &captures, span, expected),
+            } => self.closure_ty(
+                &type_params,
+                &params,
+                ret.as_ref(),
+                body,
+                &captures,
+                span,
+                expected,
+            ),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn closure_ty(
         &mut self,
+        type_params: &[String],
         params: &[Option<TypeExpr>],
         ret: Option<&TypeExpr>,
         body: ExprId,
@@ -1030,6 +1161,13 @@ impl<'a> Cx<'a> {
         span: Span,
         expected: Option<u32>,
     ) -> u32 {
+        let saved_subst = self.type_subst.clone();
+        let mut generics = Vec::new();
+        for (index, name) in type_params.iter().enumerate() {
+            let rigid = self.rigid(index as u32, name);
+            self.type_subst.insert(name.clone(), rigid);
+            generics.push(rigid);
+        }
         let expected_fun = expected.and_then(|ty| match self.node(ty) {
             Node::Fun { params, ret } => Some((params, ret)),
             _ => None,
@@ -1070,7 +1208,128 @@ impl<'a> Cx<'a> {
         self.eval_expr(body, Some(ret_ty));
         self.locals = saved_locals;
         self.ret = saved_ret;
-        self.fun_ty(param_tys, ret_ty)
+        self.type_subst = saved_subst;
+        if generics.is_empty() {
+            self.fun_ty(param_tys, ret_ty)
+        } else {
+            self.primitive(Node::Scheme {
+                generics,
+                params: param_tys,
+                ret: ret_ty,
+            })
+        }
+    }
+
+    fn map_lit(&mut self, pairs: &[(ExprId, ExprId)], span: Span, expected: Option<u32>) -> u32 {
+        let hinted = expected.and_then(|ty| match self.node(ty) {
+            Node::Map(key, value) => Some((key, value)),
+            _ => None,
+        });
+        let (key, value) = if let Some(pair) = hinted {
+            pair
+        } else if pairs.is_empty() {
+            self.error(
+                span,
+                "type error: an empty map needs a type, such as `Map<str, int>`",
+            );
+            return self.error;
+        } else {
+            (self.fresh(), self.fresh())
+        };
+        for (key_expr, value_expr) in pairs {
+            self.eval_expr(*key_expr, Some(key));
+            self.eval_expr(*value_expr, Some(value));
+        }
+        let key = self.find(key);
+        let value = self.find(value);
+        self.map_ty(key, value)
+    }
+
+    fn function_ty(&mut self, index: u32) -> u32 {
+        let Some(sig) = self.sigs.get(&index).cloned() else {
+            return self.fresh();
+        };
+        if sig.generics.is_empty() {
+            self.fun_ty(sig.params, sig.ret)
+        } else {
+            self.primitive(Node::Scheme {
+                generics: sig.generics,
+                params: sig.params,
+                ret: sig.ret,
+            })
+        }
+    }
+
+    fn method_value_ty(
+        &mut self,
+        receiver: ExprId,
+        struct_index: u32,
+        method: u32,
+        span: Span,
+    ) -> u32 {
+        let receiver_ty = self.eval_expr(receiver, None);
+        let type_args = match self.node(receiver_ty) {
+            Node::Struct(index) if index == struct_index => Vec::new(),
+            Node::StructApp { index, args } if index == struct_index => args,
+            Node::Unbound => {
+                let count = self
+                    .chunk
+                    .structs
+                    .get(struct_index as usize)
+                    .map(|def| def.type_params.len())
+                    .unwrap_or(0);
+                let args: Vec<u32> = (0..count).map(|_| self.fresh()).collect();
+                let expected = if args.is_empty() {
+                    self.struct_ty(struct_index)
+                } else {
+                    self.struct_app(struct_index, args.clone())
+                };
+                self.unify(receiver_ty, expected, span);
+                args
+            }
+            _ => {
+                let found = self.render(receiver_ty);
+                self.error(
+                    span,
+                    format!("type error: expected a struct, found {found}"),
+                );
+                Vec::new()
+            }
+        };
+        let names = self
+            .chunk
+            .structs
+            .get(struct_index as usize)
+            .map(|def| def.type_params.clone())
+            .unwrap_or_default();
+        let saved = self.type_subst.clone();
+        for (name, arg) in names.iter().zip(&type_args) {
+            self.type_subst.insert(name.clone(), *arg);
+        }
+        let (params, ret_ty) = self
+            .chunk
+            .structs
+            .get(struct_index as usize)
+            .and_then(|def| def.methods.get(method as usize))
+            .map(|method| (method.params.clone(), method.ret.clone()))
+            .unwrap_or_default();
+        let params = params
+            .iter()
+            .map(|ty| match ty {
+                Some(ty) => self.lower_type(ty, span),
+                None => self.fresh(),
+            })
+            .collect();
+        let ret = match &ret_ty {
+            Some(ty) => self.lower_type(ty, span),
+            None => self
+                .method_rets
+                .get(&(struct_index, method))
+                .copied()
+                .unwrap_or(self.unit),
+        };
+        self.type_subst = saved;
+        self.fun_ty(params, ret)
     }
 
     fn array_literal(&mut self, elems: &[ExprId], span: Span, expected: Option<u32>) -> u32 {
@@ -1203,12 +1462,7 @@ impl<'a> Cx<'a> {
             BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => self.arith(op, lhs, rhs, span),
             BinaryOp::Rem => self.remainder(lhs, rhs, span),
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                let ty = self.arith(op, lhs, rhs, span);
-                if ty == self.error || self.is_error(ty) {
-                    self.error
-                } else {
-                    self.bool_ty
-                }
+                self.order(op, lhs, rhs, span)
             }
             BinaryOp::Eq | BinaryOp::NotEq => self.equality(lhs, rhs, span),
             BinaryOp::And | BinaryOp::Or => self.logic(lhs, rhs, span),
@@ -1236,6 +1490,26 @@ impl<'a> Cx<'a> {
                 self.str_ty
             }
             _ => self.cannot(span, "add", lhs, rhs),
+        }
+    }
+
+    fn order(&mut self, op: BinaryOp, lhs: u32, rhs: u32, span: Span) -> u32 {
+        if self.is_error(lhs) || self.is_error(rhs) {
+            return self.error;
+        }
+        match (self.node(lhs), self.node(rhs)) {
+            (Node::Str, Node::Str) | (Node::Str, Node::Unbound) | (Node::Unbound, Node::Str) => {
+                self.unify(lhs, self.str_ty, span);
+                self.unify(rhs, self.str_ty, span);
+                return self.bool_ty;
+            }
+            _ => {}
+        }
+        let ty = self.arith(op, lhs, rhs, span);
+        if ty == self.error || self.is_error(ty) {
+            self.error
+        } else {
+            self.bool_ty
         }
     }
 
@@ -1428,6 +1702,7 @@ impl<'a> Cx<'a> {
             Node::Array(elem) => elem,
             Node::Str => self.str_ty,
             Node::Range => self.int,
+            Node::Map(key, _) => key,
             Node::Unbound => {
                 let elem = self.fresh();
                 let arr = self.array_ty(elem);
@@ -1730,14 +2005,31 @@ impl<'a> Cx<'a> {
             }
             Callee::Value(callee) => {
                 let callee_ty = self.eval_expr(callee, None);
-                let Node::Fun { params, ret } = self.node(callee_ty) else {
-                    let found = self.render(callee_ty);
-                    self.error(span, format!("type error: cannot call {found}"));
-                    for arg in args {
-                        self.eval_expr(*arg, None);
+                let sig = match self.node(callee_ty) {
+                    Node::Fun { params, ret } => Sig {
+                        params,
+                        ret,
+                        generics: Vec::new(),
+                    },
+                    Node::Scheme {
+                        generics,
+                        params,
+                        ret,
+                    } => Sig {
+                        params,
+                        ret,
+                        generics,
+                    },
+                    _ => {
+                        let found = self.render(callee_ty);
+                        self.error(span, format!("type error: cannot call {found}"));
+                        for arg in args {
+                            self.eval_expr(*arg, None);
+                        }
+                        return self.error;
                     }
-                    return self.error;
                 };
+                let (params, ret) = self.instantiate(&sig);
                 if params.len() != args.len() {
                     self.error(
                         span,

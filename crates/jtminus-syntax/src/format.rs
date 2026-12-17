@@ -510,12 +510,33 @@ impl Printer<'_> {
                 self.expr(*inner, 15);
                 self.push("?");
             }
-            ExprKind::Closure { params, ret, body } => {
-                self.push("fn ");
+            ExprKind::Closure {
+                type_params,
+                params,
+                ret,
+                body,
+            } => {
+                self.push("fn");
+                self.type_params(type_params);
+                if type_params.is_empty() {
+                    self.push(" ");
+                }
                 self.params(params);
                 self.ret(ret.as_ref());
                 self.push(" ");
                 self.expr(*body, 0);
+            }
+            ExprKind::MapLit(pairs) => {
+                self.push("map{");
+                for (index, (key, value)) in pairs.iter().enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.expr(*key, 0);
+                    self.push(": ");
+                    self.expr(*value, 0);
+                }
+                self.push("}");
             }
         }
     }

@@ -209,6 +209,17 @@ fn type_hint(message: &str) -> Option<String> {
             "`+` adds two numbers or joins two strings. Make both sides numbers, or both sides strings. This expression is {rest}."
         ));
     }
+    if message.starts_with("type error: cannot order ") {
+        return Some(
+            "Order two numbers, or two strings. `\"a\" < \"b\"` compares strings by Unicode scalar value."
+                .to_string(),
+        );
+    }
+    if message.contains("empty map needs a type") {
+        return Some(
+            "Write the map type on the binding, as in `let m: Map<str, int> = map{};`.".to_string(),
+        );
+    }
     if message.starts_with("type error: cannot ") && message.contains(" and ") {
         return Some(
             "Make both sides the same kind of value. Numbers mix only `int` and `float`. `&&` and `||` need `bool`."

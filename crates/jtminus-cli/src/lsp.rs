@@ -3,15 +3,15 @@
 //! `jtminus lsp` speaks JSON-RPC over standard input, framed with
 //! `Content-Length`. It publishes the same diagnostics as `jtminus check`,
 //! including the `help:` line, and answers `textDocument/hover` on an error.
-//! Documents are synced in full. Completion and go-to-definition are not part
-//! of this server.
+//! It also completes names in scope and jumps to their definitions.
+//! Documents are synced in full.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use jtminus_eval::Session;
+use jtminus_eval::{index_names, Session};
 use jtminus_syntax::{Diagnostic, Span};
 
 pub fn serve() -> ExitCode {
@@ -66,6 +66,14 @@ pub fn serve() -> ExitCode {
             }
             "textDocument/hover" => {
                 let result = hover_result(&value, &docs);
+                reply(&mut output, id.as_ref(), &result)
+            }
+            "textDocument/completion" => {
+                let result = completion_result(&value, &docs);
+                reply(&mut output, id.as_ref(), &result)
+            }
+            "textDocument/definition" => {
+                let result = definition_result(&value, &docs);
                 reply(&mut output, id.as_ref(), &result)
             }
             _ => {
@@ -130,6 +138,11 @@ fn initialize_result() -> Json {
         Json::object([
             ("textDocumentSync", Json::Number(1)),
             ("hoverProvider", Json::Bool(true)),
+            (
+                "completionProvider",
+                Json::object([("resolveProvider", Json::Bool(false))]),
+            ),
+            ("definitionProvider", Json::Bool(true)),
         ]),
     )])
 }
@@ -175,6 +188,130 @@ fn hover_result(value: &Json, docs: &HashMap<String, String>) -> Json {
 fn diagnostics_for(uri: &str, text: &str) -> Vec<Diagnostic> {
     let mut session = Session::new();
     session.check_text(text, &directory_of(uri))
+}
+
+fn completion_result(value: &Json, docs: &HashMap<String, String>) -> Json {
+    let Some((text, offset)) = cursor(value, docs) else {
+        return Json::Null;
+    };
+    let (names, _) = index_names(&text);
+    let mut chosen: Vec<(String, i64)> = Vec::new();
+    for name in names {
+        if !contains_offset(name.visible, offset) {
+            continue;
+        }
+        let kind = if name.def.end == 0 || looks_like_function(&text, name.def) {
+            3
+        } else {
+            6
+        };
+        if let Some(found) = chosen.iter_mut().find(|(label, _)| label == &name.name) {
+            let local = name.visible.end != u32::MAX;
+            if local {
+                *found = (name.name, kind);
+            }
+            continue;
+        }
+        chosen.push((name.name, kind));
+    }
+    chosen.sort_by(|left, right| left.0.cmp(&right.0));
+    Json::Array(
+        chosen
+            .into_iter()
+            .map(|(label, kind)| {
+                Json::object([("label", Json::from(label)), ("kind", Json::Number(kind))])
+            })
+            .collect(),
+    )
+}
+
+fn definition_result(value: &Json, docs: &HashMap<String, String>) -> Json {
+    let Some((uri, text, offset)) = cursor_uri(value, docs) else {
+        return Json::Null;
+    };
+    let (names, uses) = index_names(&text);
+    let mut found: Option<Span> = None;
+    for name_use in uses {
+        if !contains_offset(name_use.at, offset) {
+            continue;
+        }
+        let tighter = found.is_none_or(|span| span_width(name_use.at) < span_width(span));
+        if tighter {
+            found = Some(name_use.def);
+        }
+    }
+    if found.is_none() {
+        for name in names {
+            if name.def.end == 0 || !contains_offset(name.def, offset) {
+                continue;
+            }
+            let tighter = found.is_none_or(|span| span_width(name.def) < span_width(span));
+            if tighter {
+                found = Some(name.def);
+            }
+        }
+    }
+    let Some(span) = found else {
+        return Json::Null;
+    };
+    Json::object([("uri", Json::from(uri)), ("range", span_range(&text, span))])
+}
+
+fn cursor(value: &Json, docs: &HashMap<String, String>) -> Option<(String, usize)> {
+    let (uri, text, offset) = cursor_uri(value, docs)?;
+    let _ = uri;
+    Some((text, offset))
+}
+
+fn cursor_uri(value: &Json, docs: &HashMap<String, String>) -> Option<(String, String, usize)> {
+    let params = value.get("params")?;
+    let uri = params
+        .get("textDocument")
+        .and_then(|doc| doc.get("uri"))
+        .and_then(Json::as_str)?;
+    let text = docs.get(uri)?.clone();
+    let position = params.get("position")?;
+    let line = position.get("line").and_then(Json::as_u32).unwrap_or(0);
+    let character = position
+        .get("character")
+        .and_then(Json::as_u32)
+        .unwrap_or(0);
+    let offset = offset_at(&text, line, character);
+    Some((uri.to_string(), text, offset))
+}
+
+fn contains_offset(span: Span, offset: usize) -> bool {
+    let offset = u32::try_from(offset).unwrap_or(u32::MAX);
+    offset >= span.start && offset <= span.end
+}
+
+fn span_width(span: Span) -> u32 {
+    span.end.saturating_sub(span.start)
+}
+
+fn looks_like_function(source: &str, def: Span) -> bool {
+    source[..def.start as usize].ends_with("fn ")
+}
+
+fn span_range(source: &str, span: Span) -> Json {
+    let (start_line, start_char) = position_at(source, span.start as usize);
+    let (end_line, end_char) = position_at(source, span.end as usize);
+    Json::object([
+        (
+            "start",
+            Json::object([
+                ("line", Json::Number(i64::from(start_line))),
+                ("character", Json::Number(i64::from(start_char))),
+            ]),
+        ),
+        (
+            "end",
+            Json::object([
+                ("line", Json::Number(i64::from(end_line))),
+                ("character", Json::Number(i64::from(end_char))),
+            ]),
+        ),
+    ])
 }
 
 fn explain(item: &Diagnostic) -> String {
@@ -801,6 +938,50 @@ mod tests {
         assert_eq!(
             uri_to_path("file:///tmp/my%20file.jtm"),
             PathBuf::from("/tmp/my file.jtm")
+        );
+    }
+
+    #[test]
+    fn completes_a_name_and_jumps_to_its_definition() {
+        let source = "fn add(x: int) -> int { x }\nlet n = add(1);\n";
+        let mut docs = HashMap::new();
+        docs.insert("file:///tmp/a.jtm".to_string(), source.to_string());
+        let request = Json::object([(
+            "params",
+            Json::object([
+                (
+                    "textDocument",
+                    Json::object([("uri", Json::from("file:///tmp/a.jtm"))]),
+                ),
+                (
+                    "position",
+                    Json::object([("line", Json::Number(1)), ("character", Json::Number(8))]),
+                ),
+            ]),
+        )]);
+        let completion = completion_result(&request, &docs);
+        let Json::Array(items) = completion else {
+            panic!("completion was not a list");
+        };
+        assert!(items.iter().any(|item| {
+            item.get("label").and_then(Json::as_str) == Some("add")
+                && item.get("kind").and_then(Json::as_i64) == Some(3)
+        }));
+        let definition = definition_result(&request, &docs);
+        let range = definition.get("range").expect("definition range");
+        assert_eq!(
+            range
+                .get("start")
+                .and_then(|start| start.get("line"))
+                .and_then(Json::as_u32),
+            Some(0)
+        );
+        assert_eq!(
+            range
+                .get("start")
+                .and_then(|start| start.get("character"))
+                .and_then(Json::as_u32),
+            Some(3)
         );
     }
 

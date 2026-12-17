@@ -244,6 +244,14 @@ impl Vm<'_> {
                     }
                 }
             }
+            Value::Map(pairs) => {
+                for (key, _) in pairs {
+                    self.set_place(place, key);
+                    if self.loop_body(which, body)? {
+                        break;
+                    }
+                }
+            }
             other => {
                 return Err(
                     type_error(span, format!("cannot iterate over {}", other.type_name())).into(),
@@ -335,6 +343,26 @@ impl Vm<'_> {
             } => self.method_call(which, receiver, struct_index, method, &args, span),
             ExprKind::Match { scrutinee, arms } => self.match_expr(which, scrutinee, &arms, span),
             ExprKind::Try(inner) => self.try_value(which, inner, span),
+            ExprKind::Function(index) => Ok(Value::Function(index)),
+            ExprKind::MethodValue {
+                receiver,
+                struct_index,
+                method,
+            } => {
+                let receiver = self.eval(which, receiver)?;
+                Ok(Value::BoundMethod {
+                    struct_index,
+                    method,
+                    receiver: Box::new(receiver),
+                })
+            }
+            ExprKind::MapLit(pairs) => {
+                let mut built = Vec::with_capacity(pairs.len());
+                for (key, value) in pairs {
+                    built.push((self.eval(which, key)?, self.eval(which, value)?));
+                }
+                Ok(Value::Map(merge_pairs(built)))
+            }
             ExprKind::Closure {
                 body,
                 captures,
@@ -407,12 +435,18 @@ impl Vm<'_> {
             Callee::Function(index) => self.call(index as usize, values, span),
             Callee::Value(callee) => {
                 let callee = self.eval(which, callee)?;
-                let Value::Closure(index) = callee else {
-                    return Err(
-                        type_error(span, format!("cannot call {}", callee.type_name())).into(),
-                    );
-                };
-                self.call_closure(index as usize, values, span)
+                match callee {
+                    Value::Closure(index) => self.call_closure(index as usize, values, span),
+                    Value::Function(index) => self.call(index as usize, values, span),
+                    Value::BoundMethod {
+                        struct_index,
+                        method,
+                        receiver,
+                    } => self.call_bound(struct_index, method, *receiver, values, span),
+                    other => {
+                        Err(type_error(span, format!("cannot call {}", other.type_name())).into())
+                    }
+                }
             }
         }
     }
@@ -489,6 +523,10 @@ impl Vm<'_> {
             (BinaryOp::Add, Value::Str(left), Value::Str(right)) => {
                 Ok(Value::Str(format!("{left}{right}")))
             }
+            (BinaryOp::Lt, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left < right)),
+            (BinaryOp::LtEq, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left <= right)),
+            (BinaryOp::Gt, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left > right)),
+            (BinaryOp::GtEq, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left >= right)),
             (BinaryOp::Eq, left, right) if same_type(left, right) => Ok(Value::Bool(left == right)),
             (BinaryOp::NotEq, left, right) if same_type(left, right) => {
                 Ok(Value::Bool(left != right))
@@ -1207,6 +1245,60 @@ impl Vm<'_> {
         }
     }
 
+    fn call_bound(
+        &mut self,
+        struct_index: u32,
+        method: u32,
+        receiver: Value,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(RuntimeError {
+                span,
+                kind: RuntimeErrorKind::CallStackOverflow,
+            }
+            .into());
+        }
+        let def = &self.structs[struct_index as usize].methods[method as usize];
+        let local_count = def.local_count as usize;
+        let body = def.body;
+        let has_self = def.has_self;
+        let mut locals = vec![Value::Unit; local_count];
+        let mut slot = 0;
+        if has_self {
+            if let Some(local) = locals.get_mut(slot) {
+                *local = receiver;
+            }
+            slot += 1;
+        }
+        for arg in args {
+            if let Some(local) = locals.get_mut(slot) {
+                *local = arg;
+            }
+            slot += 1;
+        }
+        self.frames.push(locals);
+        let result = self.eval(
+            Which::Method {
+                struct_index: struct_index as usize,
+                method: method as usize,
+            },
+            body,
+        );
+        self.frames.pop();
+        match result {
+            Ok(value) | Err(Early::Return(value)) => Ok(value),
+            Err(Early::Break(break_span)) => {
+                Err(outside_loop(break_span, "break outside of a loop").into())
+            }
+            Err(Early::Continue(continue_span)) => {
+                Err(outside_loop(continue_span, "continue outside of a loop").into())
+            }
+            Err(Early::Error(error)) => Err(Early::Error(error)),
+        }
+    }
+
     fn method_call(
         &mut self,
         which: Which,
@@ -1398,6 +1490,18 @@ impl Vm<'_> {
             other => Err(type_error(span, format!("cannot use ? on {}", other.type_name())).into()),
         }
     }
+}
+
+fn merge_pairs(pairs: Vec<(Value, Value)>) -> Vec<(Value, Value)> {
+    let mut merged = Vec::new();
+    for (key, value) in pairs {
+        if let Some((_, slot)) = merged.iter_mut().find(|(found, _)| found == &key) {
+            *slot = value;
+        } else {
+            merged.push((key, value));
+        }
+    }
+    merged
 }
 
 fn same_type(left: &Value, right: &Value) -> bool {

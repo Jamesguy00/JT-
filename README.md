@@ -81,10 +81,10 @@ The one-line installer and Homebrew download assets from a GitHub Release. Those
 
 - Types: `int`, `float`, `bool`, `str`, `unit`, arrays, function types, structs, enums, `Option<T>`, `Result<T, E>`, and generic functions, structs, and enums.
 - Control flow: `if`, `while`, `for`, `break`, `continue`, exhaustive `match`, and `?`.
-- Functions, methods, and closures that capture by value.
-- `import "file.jtm";`, loaded once, with cycles rejected.
-- Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `map`, `insert`, `get`, and `keys`. File failures are `Result` values. `Map<K, V>` keeps keys in insertion order.
-- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics to an editor and answers a hover on the error.
+- Functions, methods, and closures that capture by value. A function name and a bound method are values. A closure may take type parameters, as in `fn<T>(x: T) -> T { x }`.
+- `import "file.jtm";`, loaded once, with cycles rejected. A path without an extension also loads `name.jtm` or `name/mod.jtm`. Calls check the imported parameter types.
+- Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `map`, `insert`, `get`, and `keys`. File failures are `Result` values. `Map<K, V>` keeps keys in insertion order. `map{ key: value }` writes one, and `for` walks its keys. Strings compare with `<`, `<=`, `>`, and `>=`.
+- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics, answers a hover on an error, completes names in scope, and jumps to a definition.
 - A bytecode VM runs programs. It agrees with the tree-walk interpreter, including the 64-frame call limit.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 - `examples/tiny.jtm`, an interpreter for a small expression language, written in JT-. Names live in a map, source can come from a file, and `jtminus test examples/tiny.jtm` checks the suite. `jtminus run examples/tiny_run.jtm` prints `64`.
@@ -93,10 +93,10 @@ The one-line installer and Homebrew download assets from a GitHub Release. Those
 
 These are the gaps between this implementation and a language you would reach for the way you reach for Python or Rust. The order is the build order.
 
-1. **Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
-2. **The rest of a daily language.** Named functions and methods as values. Ordering for strings. Map literals, and `for` over a map. A module path beyond one relative file, with argument types checked across imports. Completion and go to definition in the language server.
+1. **Core language.** Traits, generic constraints, iterators, modules with visibility, and the number, mutability, memory, and macro decisions in `DECISIONS.md`.
+2. **Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
 
-The next piece of work is a compiler written in JT-.
+The next piece of work is the core language in `ROADMAP.md`.
 
 ## A first program
 

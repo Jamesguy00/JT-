@@ -34,9 +34,9 @@ type = "fn" "(" [type {"," type}] ")" "->" type
 
 `print` accepts one value of any type and returns `unit`.
 
-Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a float. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type. They accept `int`, `float`, `bool`, `str`, `unit`, arrays, structs, enums, `Option`, and `Result`. `&&` and `||` require `bool`. `+` also concatenates two strings.
+Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a float. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type. They accept `int`, `float`, `bool`, `str`, `unit`, arrays, structs, enums, `Option`, and `Result`. `&&` and `||` require `bool`. `+` also concatenates two strings. `<`, `<=`, `>`, and `>=` also compare two strings by Unicode scalar value, so `"a" < "b"` and `"app" < "apple"`.
 
-An `if` with `else` has the type of both branches, which must match. An `if` without `else` has type `unit`, and its then-branch must have type `unit`. A block's type is its trailing expression, or `unit`. `while` requires a `bool` condition. `for` accepts an array (the binding is the element), a string (the binding is `str`), or a range (the binding is `int`).
+An `if` with `else` has the type of both branches, which must match. An `if` without `else` has type `unit`, and its then-branch must have type `unit`. A block's type is its trailing expression, or `unit`. `while` requires a `bool` condition. `for` accepts an array (the binding is the element), a string (the binding is `str`), a range (the binding is `int`), or a map (the binding is the key, in insertion order).
 
 Type errors are static. They name the span of the offending expression and are rendered with the source line, carets, and a `help:` line that says one way to fix the problem. A type parameter is printed by its name, such as `T`. A chunk that fails to type-check does not run.
 
@@ -46,7 +46,7 @@ Precedence, tightest first. Infix operators are left-associative.
 
 | Level | Forms |
 | --- | --- |
-| primary | literals, names, `(expr)`, `{ block }`, `[expr, ...]`, `"...{expr}..."` |
+| primary | literals, names, `(expr)`, `{ block }`, `[expr, ...]`, `map{ key: value, ... }`, `"...{expr}..."` |
 | postfix | calls, `[index]`, `[start..end]`, `[start..]`, `[..end]`, `[..]` |
 | unary | `-`, `!` |
 | product | `*`, `/`, `%` |
@@ -59,7 +59,7 @@ Precedence, tightest first. Infix operators are left-associative.
 
 `&&` and `||` evaluate the right side only when the left side does not decide the result. `/` and `%` by zero, and integer overflow, are runtime errors. A string index or slice counts Unicode scalar values, not bytes, and returns a string. An array index returns the element. An array slice returns a new array. An index or slice outside the value is the runtime error `index out of bounds`. Interpolation converts each hole with the same display form as `print` and yields a string.
 
-`-` accepts `int` or `float`. `!` accepts `bool`.
+`-` accepts `int` or `float`. `!` accepts `bool`. A map literal lists pairs in source order. A repeated key keeps its place and takes the later value. `map{}` needs a type, as in `let m: Map<str, int> = map{};`. A named function is a value of its function type, and a generic function stays generic until it is called. `value.method` without a call is that method with `value` already bound. Built-in names such as `print` are not values.
 
 ## Statements
 
@@ -84,7 +84,7 @@ struct Name { field: type, ... fn method(self, ...) -> type { block } }
 enum Name { Variant, Variant(type, ...), }
 ```
 
-A struct value is `Name { field: expr, shorthand }`. A field is `value.field`, and a method call is `value.method(args)`. `self` is the receiver and is passed by value. Assigning `value.field = expr` updates that field. A field and a method cannot share a name.
+A struct value is `Name { field: expr, shorthand }`. A field is `value.field`, and a method call is `value.method(args)`. `value.method` without arguments is a function value that already holds `value`. `self` is the receiver and is passed by value. Assigning `value.field = expr` updates that field. A field and a method cannot share a name.
 
 An enum value is `Name::Variant` or `Name::Variant(args)`. `Some(value)`, `None`, `Ok(value)`, and `Err(value)` build `Option` and `Result`.
 
@@ -101,7 +101,7 @@ Patterns are `_`, a binding, a literal, `Name::Variant(patterns)`, `Some` / `Non
 
 ## Closures, generics, and imports
 
-`fn (params) { block }` is a closure. Its type is `fn(...) -> R`. It copies the outer bindings it reads, so later assignments to those bindings do not change the closure. `return` leaves the closure, not the function that created it.
+`fn (params) { block }` is a closure. Its type is `fn(...) -> R`. `fn<T>(x: T) -> T { x }` is a generic closure. It copies the outer bindings it reads, so later assignments to those bindings do not change the closure. `return` leaves the closure, not the function that created it.
 
 ```
 fn name<T, U>(params) -> type { block }
@@ -111,7 +111,7 @@ enum Name<T> { Variant(type), ... }
 
 `T` and `U` are type parameters. A call or a literal infers them, and an annotation such as `Box<int>` states them. A generic name used without arguments is an error. Inside the generic item, a type parameter does not unify with a concrete type on its own.
 
-`import "path.jtm";` is a top-level item. The path is relative to the file that contains the import. The imported file is type-checked and run once, and its functions, structs, and enums become visible. A file already on the import stack is an `import cycle`.
+`import "path.jtm";` is a top-level item. The path is relative to the file that contains the import. A path with no extension also tries `path.jtm` and then `path/mod.jtm`. The imported file is type-checked and run once, and its functions, structs, and enums become visible. Calls check the imported function's parameter and return types. A file already on the import stack is an `import cycle`.
 
 ## Standard library
 
@@ -148,11 +148,11 @@ fn name(param, ...) [-> type] { block }
 param = name [: type]
 ```
 
-Functions are top-level and visible throughout the chunk, including their own bodies. A nested `fn` is a syntax error. Duplicate parameters are errors. Calls pass arguments by value and must match the parameter count. `return expr;` leaves the function. Otherwise the body value is the result. `return` outside a function is an error. The call stack is limited to 64 frames.
+Functions are top-level and visible throughout the chunk, including their own bodies. A function name used as a value has the function's type. A nested `fn name` is a syntax error. A nested `fn (params)` is a closure. Duplicate parameters are errors. Calls pass arguments by value and must match the parameter count, including calls through a function value and calls to a function imported from another file. `return expr;` leaves the function. Otherwise the body value is the result. `return` outside a function is an error. The call stack is limited to 64 frames.
 
 ## Names and failures
 
-`print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` are built in. Any other missing name is an undefined variable. Functions and built-ins are not assignable variables.
+`print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` are built in. Any other missing name is an undefined variable. Function names and built-ins are not assignment targets. A built-in cannot be passed as a value. A function name can.
 
 A chunk that fails to parse, resolve, type-check, or run does not keep the bindings it introduced. Output that was already printed stays.
 

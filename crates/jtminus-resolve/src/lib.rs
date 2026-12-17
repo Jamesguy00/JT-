@@ -14,9 +14,9 @@ mod hir;
 mod types;
 
 pub use hir::{
-    Adt, Builtin, Callee, EnumDef, Expr, ExprId, ExprKind, Extern, FieldDef, Hir, InterpPart,
-    LValue, MatchArm, MethodDef, Pattern, Place, Stmt, StmtId, StmtKind, StructDef, Symbol,
-    SymbolKind, VariantDef,
+    Adt, Builtin, Callee, EnumDef, Expr, ExprId, ExprKind, Extern, ExternFunction, FieldDef, Hir,
+    InterpPart, LValue, MatchArm, MethodDef, NameAt, NameUse, Pattern, Place, Stmt, StmtId,
+    StmtKind, StructDef, Symbol, SymbolKind, VariantDef,
 };
 pub use types::{typecheck, StaticChecker, Ty};
 
@@ -81,6 +81,12 @@ pub struct ResolvedChunk {
     pub new_bindings: Vec<(String, Extern)>,
     /// Functions and globals introduced by this chunk, in definition order.
     pub symbols: Vec<Symbol>,
+    /// Names in scope, for completion. Filled even when resolution reports errors.
+    pub names: Vec<NameAt>,
+    /// Uses of names defined in this file, for go to definition.
+    pub uses: Vec<NameUse>,
+    /// Functions from earlier chunks. The session fills this before type checking.
+    pub extern_functions: Vec<ExternFunction>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +108,24 @@ pub trait TypeChecker {
 }
 
 pub fn resolve(ast: &Ast, seed: &ResolveSeed) -> Result<ResolvedChunk, Vec<Diagnostic>> {
+    let (chunk, diagnostics) = resolve_chunk(ast, seed);
+    if diagnostics.is_empty() {
+        Ok(chunk)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+/// Names and uses from one file, kept even when the file has resolve errors.
+pub fn index_names(source: &str) -> (Vec<NameAt>, Vec<NameUse>) {
+    let Ok(ast) = jtminus_syntax::parse(source) else {
+        return (Vec::new(), Vec::new());
+    };
+    let (chunk, _) = resolve_chunk(&ast, &builtin_seed());
+    (chunk.names, chunk.uses)
+}
+
+fn resolve_chunk(ast: &Ast, seed: &ResolveSeed) -> (ResolvedChunk, Vec<Diagnostic>) {
     let mut resolver = Resolver::new(ast, seed);
     resolver.declare_functions();
     resolver.prepare_types();
@@ -118,12 +142,11 @@ pub fn resolve(ast: &Ast, seed: &ResolveSeed) -> Result<ResolvedChunk, Vec<Diagn
         enums: std::mem::take(&mut resolver.enums),
         new_bindings: resolver.new_bindings,
         symbols: resolver.chunk_symbols,
+        names: resolver.names,
+        uses: resolver.uses,
+        extern_functions: Vec::new(),
     };
-    if resolver.diagnostics.is_empty() {
-        Ok(chunk)
-    } else {
-        Err(resolver.diagnostics)
-    }
+    (chunk, resolver.diagnostics)
 }
 
 #[derive(Clone, Copy)]
@@ -180,13 +203,28 @@ struct Resolver<'a> {
     capture_floor: Option<usize>,
     captures: Vec<Place>,
     capture_slots: HashMap<(bool, u32), u32>,
+    names: Vec<NameAt>,
+    uses: Vec<NameUse>,
+    /// Definition spans parallel to `scopes`. A zero-length span is an external name.
+    def_spans: Vec<HashMap<String, Span>>,
+    /// Range assigned to bindings created now.
+    visible: Span,
 }
 
 impl<'a> Resolver<'a> {
     fn new(ast: &'a Ast, seed: &ResolveSeed) -> Self {
         let mut global = HashMap::new();
+        let mut global_spans = HashMap::new();
+        let mut names = Vec::new();
+        let file = Span::new(0, u32::MAX);
         for (name, binding) in &seed.bindings {
             global.insert(name.clone(), Binding::from(*binding));
+            global_spans.insert(name.clone(), Span::new(0, 0));
+            names.push(NameAt {
+                name: name.clone(),
+                def: Span::new(0, 0),
+                visible: file,
+            });
         }
         Self {
             ast,
@@ -210,6 +248,10 @@ impl<'a> Resolver<'a> {
             capture_floor: None,
             captures: Vec::new(),
             capture_slots: HashMap::new(),
+            names,
+            uses: Vec::new(),
+            def_spans: vec![global_spans],
+            visible: file,
         }
     }
 
@@ -233,6 +275,12 @@ impl<'a> Resolver<'a> {
                 continue;
             }
             self.scopes[0].insert(name.clone(), Binding::Function { index, arity });
+            self.def_spans[0].insert(name.clone(), span);
+            self.names.push(NameAt {
+                name: name.clone(),
+                def: span,
+                visible: Span::new(0, u32::MAX),
+            });
             self.chunk_symbols.push(Symbol {
                 name: name.clone(),
                 span,
@@ -255,9 +303,11 @@ impl<'a> Resolver<'a> {
     fn resolve_function(&mut self, index: usize) -> ResolvedFunction {
         let function = self.ast.functions[index].clone();
         let saved_loop = self.loop_depth;
+        let saved_visible = self.visible;
         self.loop_depth = 0;
         self.in_function = true;
         self.next_local = 0;
+        self.visible = function.span;
         self.push_scope();
         for param in &function.params {
             let place = self.bind_new(&param.name, param.span);
@@ -266,6 +316,7 @@ impl<'a> Resolver<'a> {
         let body = self.resolve_expr(function.body);
         let local_count = self.next_local;
         self.pop_scope();
+        self.visible = saved_visible;
         self.in_function = false;
         self.loop_depth = saved_loop;
         ResolvedFunction {
@@ -336,7 +387,10 @@ impl<'a> Resolver<'a> {
             } => {
                 let iter = self.resolve_expr(iter);
                 self.push_scope();
+                let saved_visible = self.visible;
+                self.visible = span;
                 let place = self.bind_ephemeral(&name, name_span);
+                self.visible = saved_visible;
                 if let Some(Form::Array(inner)) = self.expr_form.get(&iter.0).cloned() {
                     self.note_place(place, *inner);
                 }
@@ -392,6 +446,10 @@ impl<'a> Resolver<'a> {
                 return id;
             }
             jtminus_syntax::ExprKind::Ident(name) => {
+                if let Some((Binding::Function { index, .. }, _)) = self.lookup_scoped(&name) {
+                    self.note_use(&name, span);
+                    return self.push_expr(ExprKind::Function(index), span);
+                }
                 let place = self.resolve_value(&name, span);
                 if let Some(form) = self.place_form.get(&place_key(place)).cloned() {
                     let id = self.push_expr(ExprKind::Place(place), span);
@@ -464,6 +522,8 @@ impl<'a> Resolver<'a> {
                 else_branch: else_branch.map(|expr| self.resolve_expr(expr)),
             },
             jtminus_syntax::ExprKind::Block { stmts, tail } => {
+                let saved_visible = self.visible;
+                self.visible = span;
                 self.push_scope();
                 let stmts = stmts
                     .into_iter()
@@ -472,6 +532,7 @@ impl<'a> Resolver<'a> {
                 let tail = tail.map(|expr| self.resolve_expr(expr));
                 let form = tail.and_then(|expr| self.expr_form.get(&expr.0).cloned());
                 self.pop_scope();
+                self.visible = saved_visible;
                 let id = self.push_expr(ExprKind::Block { stmts, tail }, span);
                 if let Some(form) = form {
                     self.expr_form.insert(id.0, form);
@@ -497,8 +558,20 @@ impl<'a> Resolver<'a> {
                 return self.resolve_match(scrutinee, &arms, span);
             }
             jtminus_syntax::ExprKind::Try(inner) => ExprKind::Try(self.resolve_expr(inner)),
-            jtminus_syntax::ExprKind::Closure { params, ret, body } => {
-                return self.resolve_closure(&params, ret, body, span);
+            jtminus_syntax::ExprKind::MapLit(pairs) => {
+                let pairs = pairs
+                    .into_iter()
+                    .map(|(key, value)| (self.resolve_expr(key), self.resolve_expr(value)))
+                    .collect();
+                ExprKind::MapLit(pairs)
+            }
+            jtminus_syntax::ExprKind::Closure {
+                type_params,
+                params,
+                ret,
+                body,
+            } => {
+                return self.resolve_closure(&type_params, &params, ret, body, span);
             }
         };
         self.push_expr(kind, span)
@@ -515,6 +588,7 @@ impl<'a> Resolver<'a> {
             let value = self.resolve_expr(callee);
             return Callee::Value(value);
         };
+        self.note_use(name, expr.span);
         match self.lookup_scoped(name) {
             Some((Binding::Function { index, arity }, _)) => {
                 self.check_arity(name, arity, argc, span);
@@ -544,6 +618,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve_value(&mut self, name: &str, span: Span) -> Place {
+        self.note_use(name, span);
         match self.lookup_scoped(name) {
             Some((Binding::Global(slot), depth)) => {
                 self.capture_if_needed(Place::Global(slot), depth)
@@ -676,7 +751,64 @@ impl<'a> Resolver<'a> {
             .last_mut()
             .expect("global scope")
             .insert(name.to_string(), binding);
+        if let Some(spans) = self.def_spans.last_mut() {
+            spans.insert(name.to_string(), symbol.span);
+        }
+        self.names.push(NameAt {
+            name: name.to_string(),
+            def: symbol.span,
+            visible: self.visible,
+        });
         self.symbols.push(symbol);
+    }
+
+    fn note_use(&mut self, name: &str, span: Span) {
+        let Some(def) = self.def_span(name) else {
+            return;
+        };
+        if def.end == 0 {
+            return;
+        }
+        self.uses.push(NameUse {
+            name: name.to_string(),
+            at: span,
+            def,
+        });
+    }
+
+    fn def_span(&self, name: &str) -> Option<Span> {
+        for scope in self.def_spans.iter().rev() {
+            if let Some(span) = scope.get(name) {
+                return Some(*span);
+            }
+        }
+        None
+    }
+
+    fn field_span(&self, index: u32, name: &str) -> Option<Span> {
+        let struct_name = self.structs.get(index as usize)?.name.as_str();
+        let decl = self
+            .ast
+            .structs
+            .iter()
+            .find(|decl| decl.name == struct_name)?;
+        decl.fields
+            .iter()
+            .find(|field| field.name == name)
+            .map(|field| field.span)
+    }
+
+    fn method_span(&self, index: u32, name: &str) -> Option<Span> {
+        let struct_name = self.structs.get(index as usize)?.name.as_str();
+        let decl = self
+            .ast
+            .structs
+            .iter()
+            .find(|decl| decl.name == struct_name)?;
+        decl.methods
+            .iter()
+            .find(|method| method.name == name)
+            .map(|method| method.name_span)
     }
 
     fn lookup(&self, name: &str) -> Option<Binding> {
@@ -715,6 +847,7 @@ impl<'a> Resolver<'a> {
 
     fn resolve_closure(
         &mut self,
+        type_params: &[String],
         params: &[jtminus_syntax::Param],
         ret: Option<TypeExpr>,
         body: jtminus_syntax::ExprId,
@@ -725,9 +858,11 @@ impl<'a> Resolver<'a> {
         let saved_slots = std::mem::take(&mut self.capture_slots);
         let saved_next = self.next_local;
         let saved_function = self.in_function;
+        let saved_visible = self.visible;
         self.capture_floor = Some(self.scopes.len());
         self.next_local = 0;
         self.in_function = true;
+        self.visible = span;
         self.push_scope();
         let param_tys = params
             .iter()
@@ -746,8 +881,10 @@ impl<'a> Resolver<'a> {
         self.capture_slots = saved_slots;
         self.next_local = saved_next;
         self.in_function = saved_function;
+        self.visible = saved_visible;
         self.push_expr(
             ExprKind::Closure {
+                type_params: type_params.to_vec(),
                 params: param_tys,
                 ret,
                 body,
@@ -848,6 +985,12 @@ impl<'a> Resolver<'a> {
             _ => SymbolKind::Struct(0),
         };
         self.scopes[0].insert(name.to_string(), binding);
+        self.def_spans[0].insert(name.to_string(), span);
+        self.names.push(NameAt {
+            name: name.to_string(),
+            def: span,
+            visible: Span::new(0, u32::MAX),
+        });
         self.chunk_symbols.push(Symbol {
             name: name.to_string(),
             span,
@@ -877,9 +1020,11 @@ impl<'a> Resolver<'a> {
 
     fn resolve_method(&mut self, struct_index: u32, method: &jtminus_syntax::Method) -> MethodDef {
         let saved_loop = self.loop_depth;
+        let saved_visible = self.visible;
         self.loop_depth = 0;
         self.in_function = true;
         self.next_local = 0;
+        self.visible = method.span;
         self.push_scope();
         if method.has_self {
             let place = self.bind_new("self", method.name_span);
@@ -892,6 +1037,7 @@ impl<'a> Resolver<'a> {
         let body = self.resolve_expr(method.body);
         let local_count = self.next_local;
         self.pop_scope();
+        self.visible = saved_visible;
         self.in_function = false;
         self.loop_depth = saved_loop;
         MethodDef {
@@ -967,9 +1113,22 @@ impl<'a> Resolver<'a> {
             self.error(name_span, format!("unknown field `{name}`"));
             return self.push_expr(ExprKind::Int(0), span);
         };
-        if self.method_named(index, name).is_some() {
-            self.error(name_span, format!("cannot use method `{name}` as a value"));
-            return self.push_expr(ExprKind::Int(0), span);
+        if let Some(method) = self.method_named(index, name) {
+            if let Some(def) = self.method_span(index, name) {
+                self.uses.push(NameUse {
+                    name: name.to_string(),
+                    at: name_span,
+                    def,
+                });
+            }
+            return self.push_expr(
+                ExprKind::MethodValue {
+                    receiver: target,
+                    struct_index: index,
+                    method,
+                },
+                span,
+            );
         }
         let Some(slot) = self.field_slot(index, name) else {
             let struct_name = self.structs[index as usize].name.clone();
@@ -979,6 +1138,13 @@ impl<'a> Resolver<'a> {
             );
             return self.push_expr(ExprKind::Int(0), span);
         };
+        if let Some(def) = self.field_span(index, name) {
+            self.uses.push(NameUse {
+                name: name.to_string(),
+                at: name_span,
+                def,
+            });
+        }
         let id = self.push_expr(
             ExprKind::Field {
                 target,
@@ -1370,10 +1536,12 @@ impl<'a> Resolver<'a> {
 
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.def_spans.push(HashMap::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
+        self.def_spans.pop();
     }
 
     fn push_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {

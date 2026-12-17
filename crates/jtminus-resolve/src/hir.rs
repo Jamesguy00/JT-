@@ -153,7 +153,18 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     Try(ExprId),
+    /// A named function used as a value.
+    Function(u32),
+    /// A method with the receiver already evaluated. Calling it passes that receiver.
+    MethodValue {
+        receiver: ExprId,
+        struct_index: u32,
+        method: u32,
+    },
+    /// Pairs in source order.
+    MapLit(Vec<(ExprId, ExprId)>),
     Closure {
+        type_params: Vec<String>,
         params: Vec<Option<TypeExpr>>,
         ret: Option<TypeExpr>,
         body: ExprId,
@@ -246,6 +257,33 @@ pub struct Symbol {
     pub name: String,
     pub span: Span,
     pub kind: SymbolKind,
+}
+
+/// A name the language server can offer or jump to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameAt {
+    pub name: String,
+    pub def: Span,
+    /// Byte range where the name is visible. The whole file is `0..u32::MAX`.
+    pub visible: Span,
+}
+
+/// One use of a name, pointing at the definition in this file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameUse {
+    pub name: String,
+    pub at: Span,
+    pub def: Span,
+}
+
+/// Signature of a function loaded by an earlier chunk, so calls can be checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternFunction {
+    pub index: u32,
+    pub type_params: Vec<String>,
+    pub param_tys: Vec<Option<jtminus_syntax::TypeExpr>>,
+    pub ret_ty: Option<jtminus_syntax::TypeExpr>,
+    pub span: Span,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

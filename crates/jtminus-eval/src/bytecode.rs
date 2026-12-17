@@ -173,6 +173,14 @@ enum Op {
         local_count: u32,
         captures: u32,
     },
+    Function(u32),
+    BoundMethod {
+        struct_index: u32,
+        method: u32,
+    },
+    MakeMap {
+        count: u32,
+    },
     Return,
     PushSubject,
     PopSubject,
@@ -576,6 +584,28 @@ impl<'a> Compiler<'a> {
                 self.expr(inner);
                 self.emit(Op::Try { span });
             }
+            ExprKind::Function(index) => {
+                self.emit(Op::Function(index));
+            }
+            ExprKind::MethodValue {
+                receiver,
+                struct_index,
+                method,
+            } => {
+                self.expr(receiver);
+                self.emit(Op::BoundMethod {
+                    struct_index,
+                    method,
+                });
+            }
+            ExprKind::MapLit(pairs) => {
+                let count = pairs.len() as u32;
+                for (key, value) in pairs {
+                    self.expr(key);
+                    self.expr(value);
+                }
+                self.emit(Op::MakeMap { count });
+            }
             ExprKind::Closure {
                 body,
                 captures,
@@ -655,6 +685,7 @@ enum Iter {
     Array { items: Vec<Value>, at: usize },
     Chars { chars: Vec<char>, at: usize },
     Range { cursor: i64, end: i64, done: bool },
+    Keys { keys: Vec<Value>, at: usize },
 }
 
 struct Machine<'a> {
@@ -813,13 +844,55 @@ impl<'a> Machine<'a> {
                 Op::CallValue { argc, span } => {
                     let callee = self.pop();
                     let args = self.pop_args(argc);
-                    let Value::Closure(index) = callee else {
-                        return Err(type_error(
-                            span,
-                            format!("cannot call {}", callee.type_name()),
-                        ));
-                    };
-                    self.push_closure(index as usize, args, span)?;
+                    match callee {
+                        Value::Closure(index) => {
+                            self.push_closure(index as usize, args, span)?;
+                        }
+                        Value::Function(index) => {
+                            self.push_func(index as usize, args, span)?;
+                        }
+                        Value::BoundMethod {
+                            struct_index,
+                            method,
+                            receiver,
+                        } => {
+                            self.push_method(
+                                struct_index as usize,
+                                method as usize,
+                                *receiver,
+                                args,
+                                span,
+                            )?;
+                        }
+                        other => {
+                            return Err(type_error(
+                                span,
+                                format!("cannot call {}", other.type_name()),
+                            ));
+                        }
+                    }
+                }
+                Op::Function(index) => self.push(Value::Function(index)),
+                Op::BoundMethod {
+                    struct_index,
+                    method,
+                } => {
+                    let receiver = self.pop();
+                    self.push(Value::BoundMethod {
+                        struct_index,
+                        method,
+                        receiver: Box::new(receiver),
+                    });
+                }
+                Op::MakeMap { count } => {
+                    let mut pairs = Vec::with_capacity(count as usize);
+                    for _ in 0..count {
+                        let value = self.pop();
+                        let key = self.pop();
+                        pairs.push((key, value));
+                    }
+                    pairs.reverse();
+                    self.push(Value::Map(merge_pairs(pairs)));
                 }
                 Op::CallMethod {
                     struct_index,
@@ -1235,6 +1308,15 @@ impl<'a> Machine<'a> {
                         Some(value)
                     }
                 }
+                Iter::Keys { keys, at } => {
+                    if *at >= keys.len() {
+                        None
+                    } else {
+                        let value = keys[*at].clone();
+                        *at += 1;
+                        Some(value)
+                    }
+                }
             }
         };
         if let Some(value) = yielded {
@@ -1494,6 +1576,10 @@ fn open_iter(value: Value, span: Span) -> Result<Iter, RuntimeError> {
             end,
             done: false,
         }),
+        Value::Map(pairs) => Ok(Iter::Keys {
+            keys: pairs.into_iter().map(|(key, _)| key).collect(),
+            at: 0,
+        }),
         other => Err(type_error(
             span,
             format!("cannot iterate over {}", other.type_name()),
@@ -1646,6 +1732,10 @@ fn apply_binary(
         (BinaryOp::Add, Value::Str(left), Value::Str(right)) => {
             Ok(Value::Str(format!("{left}{right}")))
         }
+        (BinaryOp::Lt, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left < right)),
+        (BinaryOp::LtEq, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left <= right)),
+        (BinaryOp::Gt, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left > right)),
+        (BinaryOp::GtEq, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left >= right)),
         (BinaryOp::Eq, left, right) if same_type(left, right) => Ok(Value::Bool(left == right)),
         (BinaryOp::NotEq, left, right) if same_type(left, right) => Ok(Value::Bool(left != right)),
         _ => Err(type_error(span, binary_detail(op, left, right))),
@@ -1951,6 +2041,18 @@ fn write_file(
         Ok(()) => Ok(ok_result(Value::Unit)),
         Err(error) => Ok(err_result(Value::Str(error.to_string()))),
     }
+}
+
+fn merge_pairs(pairs: Vec<(Value, Value)>) -> Vec<(Value, Value)> {
+    let mut merged = Vec::new();
+    for (key, value) in pairs {
+        if let Some((_, slot)) = merged.iter_mut().find(|(found, _)| found == &key) {
+            *slot = value;
+        } else {
+            merged.push((key, value));
+        }
+    }
+    merged
 }
 
 fn same_type(left: &Value, right: &Value) -> bool {

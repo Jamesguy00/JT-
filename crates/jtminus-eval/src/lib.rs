@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use jtminus_resolve::{
-    builtin_seed, resolve, EnumDef, ExprId, Extern, Hir, ResolveSeed, ResolvedChunk,
-    ResolvedFunction, StructDef,
+    builtin_seed, resolve, EnumDef, ExprId, Extern, ExternFunction, Hir, ResolveSeed,
+    ResolvedChunk, ResolvedFunction, StructDef,
 };
 use jtminus_syntax::{parse, render, Diagnostic, Span};
 
@@ -21,6 +21,26 @@ mod interpret;
 
 pub use bytecode::Bytecode;
 pub use interpret::{Backend, Output, TreeWalk};
+pub use jtminus_resolve::{index_names, NameAt, NameUse};
+
+fn import_candidate(dir: &Path, import_path: &str) -> PathBuf {
+    let direct = dir.join(import_path);
+    if direct.is_file() {
+        return direct;
+    }
+    let path = Path::new(import_path);
+    if path.extension().is_none() {
+        let with_ext = dir.join(format!("{import_path}.jtm"));
+        if with_ext.is_file() {
+            return with_ext;
+        }
+        let module = dir.join(import_path).join("mod.jtm");
+        if module.is_file() {
+            return module;
+        }
+    }
+    direct
+}
 
 /// A runtime value.
 ///
@@ -48,6 +68,14 @@ pub enum Value {
     },
     /// Index into the session's closure table.
     Closure(u32),
+    /// Index into the session's function table.
+    Function(u32),
+    /// A method with its receiver already supplied.
+    BoundMethod {
+        struct_index: u32,
+        method: u32,
+        receiver: Box<Value>,
+    },
     /// Key-value pairs in insertion order. An existing key keeps its place.
     Map(Vec<(Value, Value)>),
     Unit,
@@ -64,7 +92,7 @@ impl Value {
             Value::Range { .. } => "range",
             Value::Struct { .. } => "struct",
             Value::Enum { .. } => "enum",
-            Value::Closure(_) => "closure",
+            Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => "function",
             Value::Map(_) => "map",
             Value::Unit => "unit",
         }
@@ -126,7 +154,9 @@ impl std::fmt::Display for Value {
                     write!(formatter, ")")
                 }
             }
-            Value::Closure(_) => write!(formatter, "fn"),
+            Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => {
+                write!(formatter, "fn")
+            }
             Value::Map(pairs) => {
                 write!(formatter, "map{{")?;
                 for (index, (key, value)) in pairs.iter().enumerate() {
@@ -410,7 +440,7 @@ impl Session {
         span: Span,
         execute: bool,
     ) -> Result<(), EvalError> {
-        let child = dir.join(import_path);
+        let child = import_candidate(dir, import_path);
         let path = child.canonicalize().unwrap_or(child);
         if self.loading.iter().any(|item| item == &path) {
             return Err(EvalError::Diagnostics(vec![Diagnostic::error(
@@ -469,7 +499,20 @@ impl Session {
             structs: self.structs.clone(),
             enums: self.enums.clone(),
         };
-        let chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
+        let mut chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
+        chunk.extern_functions = self
+            .env
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(index, func)| ExternFunction {
+                index: index as u32,
+                type_params: func.type_params.clone(),
+                param_tys: func.param_tys.clone(),
+                ret_ty: func.ret_ty.clone(),
+                span: func.span,
+            })
+            .collect();
         // A chunk that fails type checking is not executed.
         jtminus_resolve::typecheck(&chunk).map_err(EvalError::Diagnostics)?;
         if !execute {
@@ -1043,6 +1086,80 @@ mod tests {
     }
 
     #[test]
+    fn functions_strings_maps_and_imports() {
+        assert_eq!(value("\"a\" < \"b\""), Value::Bool(true));
+        assert_eq!(value("\"b\" < \"a\""), Value::Bool(false));
+        assert_eq!(value("\"ab\" <= \"ab\""), Value::Bool(true));
+        assert_eq!(value("\"b\" >= \"a\""), Value::Bool(true));
+        assert!(run("\"a\" < 1").is_err());
+        assert_eq!(
+            value("fn add(x: int, y: int) -> int { x + y } let f = add; f(20, 22)"),
+            Value::Int(42)
+        );
+        assert_eq!(
+            value("fn id<T>(x: T) -> T { x } let f = id; f(3)"),
+            Value::Int(3)
+        );
+        assert_eq!(
+            value("let id = fn<T>(x: T) -> T { x }; id(\"a\")"),
+            Value::Str("a".to_string())
+        );
+        assert_eq!(
+            value(
+                "struct Pair { left: int, right: int, fn total(self) -> int { self.left + self.right } } \
+                 let p = Pair { left: 10, right: 5 }; let f = p.total; f()"
+            ),
+            Value::Int(15)
+        );
+        assert_eq!(
+            value("let m = map{\"b\": 1, \"a\": 2}; let s = \"\"; for k in m { s = s + k; } s"),
+            Value::Str("ba".to_string())
+        );
+        assert_eq!(
+            value("let m = map{\"a\": 2}; get(m, \"a\")").to_string(),
+            "Some(2)"
+        );
+        let mut session = Session::new();
+        let empty = session.check_text("let m = map{};\n", Path::new("."));
+        assert!(
+            empty.iter().any(|item| item.message.contains("empty map")),
+            "{empty:?}"
+        );
+        assert!(session
+            .check_text("let m: Map<str, int> = map{};\n", Path::new("."))
+            .is_empty());
+
+        let dir = std::env::temp_dir().join(format!("jtminus-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("pkg")).unwrap();
+        fs::write(
+            dir.join("lib.jtm"),
+            "fn add(x: int, y: int) -> int { x + y }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("pkg/mod.jtm"),
+            "fn bump(n: int) -> int { n + 1 }\n",
+        )
+        .unwrap();
+        let bad = Session::new().check_text("import \"lib.jtm\";\nadd(1, true);\n", &dir);
+        assert!(
+            bad.iter().any(|item| item.message.contains("type error")),
+            "{bad:?}"
+        );
+        let main = dir.join("main.jtm");
+        fs::write(
+            &main,
+            "import \"lib.jtm\";\nimport \"pkg\";\nadd(bump(1), 3)\n",
+        )
+        .unwrap();
+        let mut tree = Session::with_tree();
+        let mut vm = Session::new();
+        assert_eq!(tree.eval_file(&main).unwrap(), Value::Int(5));
+        assert_eq!(vm.eval_file(&main).unwrap(), Value::Int(5));
+    }
+
+    #[test]
     fn check_text_reports_types_without_running() {
         let mut session = Session::new();
         let items = session.check_text("print(\"nope\");\nlet n: int = true;\n", Path::new("."));
@@ -1159,6 +1276,10 @@ mod tests {
             "fn down(n: int) -> int { if n == 0 { 0 } else { down(n - 1) } } down(63)",
             "fn down(n: int) -> int { if n == 0 { 0 } else { down(n - 1) } } down(64)",
             "fn add(a: int, b: int) -> int { a + b } let f = fn(x: int) -> int { add(x, 1) }; f(41)",
+            "\"a\" < \"b\"",
+            "fn add(x: int, y: int) -> int { x + y } let f = add; f(20, 22)",
+            "let id = fn<T>(x: T) -> T { x }; id(7)",
+            "let m = map{\"b\": 1, \"a\": 2}; let s = \"\"; for k in m { s = s + k; } s",
             "1 / 0",
             "assert(false);",
         ];

@@ -213,11 +213,15 @@ pub enum ExprKind {
     },
     Try(ExprId),
     /// `fn (params) { ... }` in expression position. It captures by value.
+    /// `type_params` is empty unless the closure is written `fn<T>(...)`.
     Closure {
+        type_params: Vec<String>,
         params: Vec<Param>,
         ret: Option<TypeExpr>,
         body: ExprId,
     },
+    /// `map{ key: value, ... }` in source order. An empty literal needs a type.
+    MapLit(Vec<(ExprId, ExprId)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
