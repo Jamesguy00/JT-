@@ -1,9 +1,9 @@
-//! Resolved names, ready for a later type checker or the interpreter.
+//! Resolved names, ready for the type checker and the interpreter.
 //!
 //! Identifiers are gone. Each use is a [`Place`] or a [`Callee`], and each
 //! binding is a [`Symbol`] with a stable id.
 
-use jtminus_syntax::{BinaryOp, Span, UnaryOp};
+use jtminus_syntax::{BinaryOp, Span, TypeExpr, UnaryOp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
@@ -17,10 +17,24 @@ pub enum Place {
     Local(u32),
 }
 
+/// Something assignment can update: a binding, or an index into one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LValue {
+    Place(Place),
+    Index { target: Box<LValue>, index: ExprId },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Callee {
     Function(u32),
     Builtin,
+}
+
+/// One piece of a resolved string template. Expression ids are HIR ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InterpPart {
+    Text(String),
+    Expr(ExprId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,9 +46,26 @@ pub struct Expr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i64),
+    /// Bits of an `f64`.
+    Float(u64),
     Bool(bool),
     Str(String),
+    Array(Vec<ExprId>),
     Place(Place),
+    Index {
+        target: ExprId,
+        index: ExprId,
+    },
+    Slice {
+        target: ExprId,
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+    },
+    Range {
+        start: ExprId,
+        end: ExprId,
+    },
+    Interp(Vec<InterpPart>),
     Unary {
         op: UnaryOp,
         expr: ExprId,
@@ -67,10 +98,29 @@ pub struct Stmt {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StmtKind {
-    Let { place: Place, init: ExprId },
-    Assign { place: Place, value: ExprId },
-    While { cond: ExprId, body: ExprId },
-    Return { value: ExprId },
+    Let {
+        place: Place,
+        ty: Option<TypeExpr>,
+        init: ExprId,
+    },
+    Assign {
+        target: LValue,
+        value: ExprId,
+    },
+    While {
+        cond: ExprId,
+        body: ExprId,
+    },
+    For {
+        place: Place,
+        iter: ExprId,
+        body: ExprId,
+    },
+    Break,
+    Continue,
+    Return {
+        value: ExprId,
+    },
     Expr(ExprId),
 }
 

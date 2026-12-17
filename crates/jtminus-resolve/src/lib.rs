@@ -1,8 +1,8 @@
-//! Lexical scopes and name resolution for JT-.
+//! Lexical scopes, name resolution, and static types for JT-.
 //!
-//! This crate does not type-check. It replaces names with symbol ids so a
-//! static type checker can be added on [`ResolvedChunk`] without rebuilding
-//! scopes.
+//! Resolution replaces names with symbol ids. [`typecheck`] then checks the
+//! resolved chunk. The two steps stay separate so a caller can inspect
+//! symbols without running inference.
 
 #![forbid(unsafe_code)]
 
@@ -11,10 +11,13 @@ use std::collections::HashMap;
 use jtminus_syntax::{Ast, Diagnostic, Span};
 
 mod hir;
+mod types;
 
 pub use hir::{
-    Callee, Expr, ExprId, ExprKind, Extern, Hir, Place, Stmt, StmtId, StmtKind, Symbol, SymbolKind,
+    Callee, Expr, ExprId, ExprKind, Extern, Hir, InterpPart, LValue, Place, Stmt, StmtId, StmtKind,
+    Symbol, SymbolKind,
 };
+pub use types::{typecheck, StaticChecker, Ty};
 
 /// Names already in scope when a chunk is resolved, plus the next free slots.
 #[derive(Clone, Debug)]
@@ -50,6 +53,8 @@ pub struct ResolvedChunk {
 pub struct ResolvedFunction {
     pub name: String,
     pub arity: u32,
+    pub param_tys: Vec<Option<jtminus_syntax::TypeExpr>>,
+    pub ret_ty: Option<jtminus_syntax::TypeExpr>,
     pub local_count: u32,
     pub hir: Hir,
     pub body: ExprId,
@@ -112,6 +117,8 @@ struct Resolver<'a> {
     global_count: u32,
     function_base: u32,
     in_function: bool,
+    /// `while` and `for` bodies currently being resolved. Functions start at zero.
+    loop_depth: u32,
     new_bindings: Vec<(String, Extern)>,
 }
 
@@ -133,6 +140,7 @@ impl<'a> Resolver<'a> {
             global_count: seed.global_count,
             function_base: seed.function_count,
             in_function: false,
+            loop_depth: 0,
             new_bindings: Vec::new(),
         }
     }
@@ -178,19 +186,28 @@ impl<'a> Resolver<'a> {
 
     fn resolve_function(&mut self, index: usize) -> ResolvedFunction {
         let function = self.ast.functions[index].clone();
+        let saved_loop = self.loop_depth;
+        self.loop_depth = 0;
         self.in_function = true;
         self.next_local = 0;
         self.push_scope();
-        for (name, span) in &function.params {
-            self.bind_new(name, *span);
+        for param in &function.params {
+            self.bind_new(&param.name, param.span);
         }
         let body = self.resolve_expr(function.body);
         let local_count = self.next_local;
         self.pop_scope();
         self.in_function = false;
+        self.loop_depth = saved_loop;
         ResolvedFunction {
             name: function.name,
             arity: function.params.len() as u32,
+            param_tys: function
+                .params
+                .iter()
+                .map(|param| param.ty.clone())
+                .collect(),
+            ret_ty: function.ret.clone(),
             local_count,
             hir: self.take_hir(),
             body,
@@ -217,25 +234,52 @@ impl<'a> Resolver<'a> {
             jtminus_syntax::StmtKind::Let {
                 name,
                 name_span,
+                ty,
                 init,
             } => {
                 let init = self.resolve_expr(init);
                 let place = self.bind_new(&name, name_span);
-                StmtKind::Let { place, init }
+                StmtKind::Let { place, ty, init }
             }
-            jtminus_syntax::StmtKind::Assign {
+            jtminus_syntax::StmtKind::Assign { target, value } => {
+                let value = self.resolve_expr(value);
+                let target = self.resolve_lvalue(&target);
+                StmtKind::Assign { target, value }
+            }
+            jtminus_syntax::StmtKind::While { cond, body } => {
+                let cond = self.resolve_expr(cond);
+                self.loop_depth += 1;
+                let body = self.resolve_expr(body);
+                self.loop_depth -= 1;
+                StmtKind::While { cond, body }
+            }
+            jtminus_syntax::StmtKind::For {
                 name,
                 name_span,
-                value,
+                iter,
+                body,
             } => {
-                let value = self.resolve_expr(value);
-                let place = self.resolve_assign(&name, name_span);
-                StmtKind::Assign { place, value }
+                let iter = self.resolve_expr(iter);
+                self.push_scope();
+                let place = self.bind_ephemeral(&name, name_span);
+                self.loop_depth += 1;
+                let body = self.resolve_expr(body);
+                self.loop_depth -= 1;
+                self.pop_scope();
+                StmtKind::For { place, iter, body }
             }
-            jtminus_syntax::StmtKind::While { cond, body } => StmtKind::While {
-                cond: self.resolve_expr(cond),
-                body: self.resolve_expr(body),
-            },
+            jtminus_syntax::StmtKind::Break => {
+                if self.loop_depth == 0 {
+                    self.error(span, "break outside of a loop");
+                }
+                StmtKind::Break
+            }
+            jtminus_syntax::StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    self.error(span, "continue outside of a loop");
+                }
+                StmtKind::Continue
+            }
             jtminus_syntax::StmtKind::Return { value } => {
                 if !self.in_function {
                     self.error(span, "return outside of a function");
@@ -254,10 +298,42 @@ impl<'a> Resolver<'a> {
         let span = expr.span;
         let kind = match expr.kind {
             jtminus_syntax::ExprKind::Int(value) => ExprKind::Int(value),
+            jtminus_syntax::ExprKind::Float(bits) => ExprKind::Float(bits),
             jtminus_syntax::ExprKind::Bool(value) => ExprKind::Bool(value),
             jtminus_syntax::ExprKind::Str(value) => ExprKind::Str(value),
+            jtminus_syntax::ExprKind::Array(elems) => ExprKind::Array(
+                elems
+                    .into_iter()
+                    .map(|elem| self.resolve_expr(elem))
+                    .collect(),
+            ),
             jtminus_syntax::ExprKind::Ident(name) => {
                 ExprKind::Place(self.resolve_value(&name, span))
+            }
+            jtminus_syntax::ExprKind::Index { target, index } => ExprKind::Index {
+                target: self.resolve_expr(target),
+                index: self.resolve_expr(index),
+            },
+            jtminus_syntax::ExprKind::Slice { target, start, end } => ExprKind::Slice {
+                target: self.resolve_expr(target),
+                start: start.map(|expr| self.resolve_expr(expr)),
+                end: end.map(|expr| self.resolve_expr(expr)),
+            },
+            jtminus_syntax::ExprKind::Range { start, end } => ExprKind::Range {
+                start: self.resolve_expr(start),
+                end: self.resolve_expr(end),
+            },
+            jtminus_syntax::ExprKind::Interp(parts) => {
+                let parts = parts
+                    .into_iter()
+                    .map(|part| match part {
+                        jtminus_syntax::InterpPart::Text(text) => InterpPart::Text(text),
+                        jtminus_syntax::InterpPart::Expr(expr) => {
+                            InterpPart::Expr(self.resolve_expr(expr))
+                        }
+                    })
+                    .collect();
+                ExprKind::Interp(parts)
             }
             jtminus_syntax::ExprKind::Unary { op, expr } => ExprKind::Unary {
                 op,
@@ -345,6 +421,18 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn resolve_lvalue(&mut self, target: &jtminus_syntax::AssignTarget) -> LValue {
+        match target {
+            jtminus_syntax::AssignTarget::Name { name, name_span } => {
+                LValue::Place(self.resolve_assign(name, *name_span))
+            }
+            jtminus_syntax::AssignTarget::Index { target, index } => LValue::Index {
+                target: Box::new(self.resolve_lvalue(target)),
+                index: self.resolve_expr(*index),
+            },
+        }
+    }
+
     fn resolve_assign(&mut self, name: &str, span: Span) -> Place {
         match self.lookup(name) {
             Some(Binding::Global(slot)) => Place::Global(slot),
@@ -375,6 +463,16 @@ impl<'a> Resolver<'a> {
     }
 
     fn bind_new(&mut self, name: &str, span: Span) -> Place {
+        self.bind(name, span, true)
+    }
+
+    /// A `for` binding lives only in the loop body. It still occupies one slot,
+    /// reused on every iteration, but the name is not exported from the chunk.
+    fn bind_ephemeral(&mut self, name: &str, span: Span) -> Place {
+        self.bind(name, span, false)
+    }
+
+    fn bind(&mut self, name: &str, span: Span, publish: bool) -> Place {
         if self.scope_has(name) {
             self.error(span, format!("duplicate binding `{name}`"));
         }
@@ -399,9 +497,11 @@ impl<'a> Resolver<'a> {
                 span,
                 kind: SymbolKind::Global(slot),
             };
-            self.chunk_symbols.push(symbol.clone());
-            self.new_bindings
-                .push((name.to_string(), Extern::Global(slot)));
+            if publish {
+                self.chunk_symbols.push(symbol.clone());
+                self.new_bindings
+                    .push((name.to_string(), Extern::Global(slot)));
+            }
             self.insert(name, Binding::Global(slot), symbol);
             Place::Global(slot)
         }
@@ -549,5 +649,223 @@ mod tests {
             (checker.functions, checker.globals, checker.locals),
             (1, 1, 1)
         );
+    }
+
+    fn type_messages(source: &str) -> Vec<String> {
+        let chunk = resolve_source(source).expect("resolution");
+        typecheck(&chunk)
+            .unwrap_err()
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    }
+
+    #[test]
+    fn type_error_for_int_plus_bool() {
+        let messages = type_messages("1 + true");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("cannot add int and bool")));
+    }
+
+    #[test]
+    fn annotation_mismatch_on_let() {
+        let chunk = resolve_source("let x: bool = 1;").unwrap();
+        let diagnostics = typecheck(&chunk).unwrap_err();
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("type error")));
+        assert!(diagnostics[0].span.start < diagnostics[0].span.end);
+    }
+
+    #[test]
+    fn break_and_continue_need_a_loop() {
+        let diagnostics = resolve_source("break;").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["break outside of a loop"]);
+        let diagnostics = resolve_source("continue;").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["continue outside of a loop"]);
+        resolve_source("while true { break; continue; }").unwrap();
+        resolve_source("for i in [1] { break; continue; }").unwrap();
+        resolve_source("while true { { break; } }").unwrap();
+        let diagnostics = resolve_source("fn f() { break; }").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["break outside of a loop"]);
+        resolve_source("fn f() { while true { break; } }").unwrap();
+        let diagnostics = resolve_source("for i in { break; [1] } { }").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["break outside of a loop"]);
+        resolve_source("while true { for i in { break; [1] } { } }").unwrap();
+    }
+
+    #[test]
+    fn infers_inc_as_int() {
+        let chunk = resolve_source("fn inc(n) { n + 1 }").unwrap();
+        typecheck(&chunk).unwrap();
+        let mut checker = StaticChecker;
+        checker
+            .check(&resolve_source("fn inc(n) { n + 1 } inc(1) + 2").unwrap())
+            .unwrap();
+        let messages = type_messages("fn inc(n) { n + 1 } inc(true)");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        let messages = type_messages("fn inc(n) { n + 1 } inc(1.0)");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+    }
+
+    #[test]
+    fn for_binding_is_scoped_and_reuses_one_slot() {
+        let diagnostics = resolve_source("for i in [1] { } i").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["undefined variable `i`"]);
+        typecheck(&resolve_source("let i = 1; for i in [i] { i + 1; }").unwrap()).unwrap();
+        let messages = type_messages("let i = 1; for i in i { }");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("cannot iterate int")));
+        let chunk =
+            resolve_source("fn f(xs: [int]) { for i in xs { i; } for i in xs { i; } }").unwrap();
+        assert_eq!(chunk.functions[0].local_count, 3);
+        assert!(chunk.new_bindings.iter().all(|(name, _)| name != "i"));
+    }
+
+    #[test]
+    fn stores_parameter_and_return_types() {
+        let chunk = resolve_source("fn f(n: int) -> bool { n == 1 }").unwrap();
+        assert_eq!(
+            chunk.functions[0].param_tys,
+            vec![Some(jtminus_syntax::TypeExpr::Named("int".to_string()))]
+        );
+        assert_eq!(
+            chunk.functions[0].ret_ty,
+            Some(jtminus_syntax::TypeExpr::Named("bool".to_string()))
+        );
+        let plain = resolve_source("fn id(n) { n }").unwrap();
+        assert_eq!(plain.functions[0].param_tys, vec![None]);
+        assert!(plain.functions[0].ret_ty.is_none());
+    }
+
+    #[test]
+    fn lowers_index_assignment() {
+        let chunk = resolve_source("let a = [1]; a[0] = 2;").unwrap();
+        match &chunk.top.stmt(chunk.body[1]).kind {
+            StmtKind::Assign {
+                target: LValue::Index { target, .. },
+                ..
+            } => {
+                assert!(matches!(target.as_ref(), LValue::Place(Place::Global(_))));
+            }
+            other => panic!("expected index assignment, got {other:?}"),
+        }
+        typecheck(&chunk).unwrap();
+        let messages = type_messages("let a = [1]; a[0] = true;");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        let messages = type_messages("let s = \"ab\"; s[0] = \"x\";");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("cannot assign to index of str")));
+    }
+
+    #[test]
+    fn checks_arrays_slices_ranges_and_templates() {
+        typecheck(&resolve_source("let x: [int] = [];").unwrap()).unwrap();
+        let messages = type_messages("let x = [];");
+        assert!(messages
+            .iter()
+            .any(|message| message == "cannot infer element type"));
+        let messages = type_messages("[1, true]");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        typecheck(&resolve_source("let a = [1, 2, 3]; a[1..2][0] + a[0]").unwrap()).unwrap();
+        typecheck(&resolve_source("let s = \"hi\"; s[0] + s[1..]").unwrap()).unwrap();
+        typecheck(&resolve_source("for i in 0..10 { i + 1; }").unwrap()).unwrap();
+        let messages = type_messages("for x in true { }");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error: cannot iterate bool")));
+        typecheck(&resolve_source("for c in \"ab\" { c + \"!\"; }").unwrap()).unwrap();
+        typecheck(&resolve_source("\"a{1 + 2}b\"").unwrap()).unwrap();
+        let messages = type_messages("\"a{[]}b\"");
+        assert!(messages
+            .iter()
+            .any(|message| message == "cannot infer element type"));
+        let messages = unknown_type_messages();
+        assert!(messages
+            .iter()
+            .any(|message| message == "unknown type `integer`"));
+    }
+
+    /// The parser rejects unknown names itself. This builds the annotation
+    /// directly so the checker still reports them.
+    fn unknown_type_messages() -> Vec<String> {
+        use jtminus_syntax::{Expr, ExprId, ExprKind, Span, Stmt, StmtId, StmtKind, TypeExpr};
+        let span = Span::new(0, 7);
+        let mut ast = jtminus_syntax::Ast::new();
+        ast.exprs.push(Expr {
+            kind: ExprKind::Int(1),
+            span,
+        });
+        ast.stmts.push(Stmt {
+            kind: StmtKind::Let {
+                name: "x".to_string(),
+                name_span: span,
+                ty: Some(TypeExpr::Named("integer".to_string())),
+                init: ExprId(0),
+            },
+            span,
+        });
+        ast.top_stmts.push(StmtId(0));
+        let chunk = resolve(&ast, &builtin_seed()).expect("resolution");
+        typecheck(&chunk)
+            .unwrap_err()
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    }
+
+    #[test]
+    fn numeric_promotion_and_rejected_mixes() {
+        typecheck(&resolve_source("1 + 2.0").unwrap()).unwrap();
+        typecheck(&resolve_source("let x: float = 1.5 + 2;").unwrap()).unwrap();
+        let messages = type_messages("let x: float = 1;");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        let messages = type_messages("1.0 % 2");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        typecheck(&resolve_source("1 < 2.0").unwrap()).unwrap();
+        let messages = type_messages("1 == 1.0");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("cannot compare int and float")));
+        let messages = type_messages("fn f(n) { n + 1.0 } f(1) + f(1.0)");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        typecheck(&resolve_source("fn f(n) { n + 1.0 } f(1)").unwrap()).unwrap();
+        typecheck(&resolve_source("fn f(n) { n + 1.0 } f(1.0)").unwrap()).unwrap();
+        let messages = type_messages("fn f(n) { n + 1.0 } f(true)");
+        assert!(messages
+            .iter()
+            .any(|message| message.contains("type error")));
+        typecheck(&resolve_source("fn id(x) { x } id(1) + 2").unwrap()).unwrap();
+        typecheck(&resolve_source("fn early() { return 7; 1 } early()").unwrap()).unwrap();
+        typecheck(&resolve_source("fn f() { return 1; } f() + 2").unwrap()).unwrap();
+        typecheck(&resolve_source("fn f(c) { if c { return 1; } else { 2 } } f(true)").unwrap())
+            .unwrap();
+        assert!(type_messages("fn f() -> int { }")
+            .iter()
+            .any(|message| message.contains("type error")));
+        let messages = type_messages("fn id(x) { x } id([])");
+        assert!(messages
+            .iter()
+            .any(|message| message == "cannot infer element type"));
     }
 }

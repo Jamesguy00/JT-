@@ -27,7 +27,7 @@ fn fib(n) {
 print(fib(10));
 ```
 
-Literals are 64-bit integers, `true`, `false`, and double-quoted strings (`\n`, `\t`, `\"`, `\\`). `//` comments run to the end of the line. `let` binds a name, assignment updates it, and `{ ... }` is a block expression. `if` and `while` control flow. A function returns its last expression, or `return expr;`. `print` writes one value and a newline.
+Literals are 64-bit integers, floats (`1.5`), `true`, `false`, arrays (`[1, 2]`), and double-quoted strings (`\n`, `\t`, `\"`, `\\`, and `{expr}` interpolation). `//` comments run to the end of the line. Types are `int`, `float`, `bool`, `str`, `unit`, `[T]`, and `fn(A) -> R`. Annotations are optional; unannotated names are inferred. `let` binds a name, assignment updates a variable or an array index, and `{ ... }` is a block expression. `if`, `while`, and `for` control flow. `break` and `continue` apply to loops. A function returns its last expression, or `return expr;`. `print` writes one value and a newline. The full grammar is in `SPEC.md`.
 
 ## Commands
 

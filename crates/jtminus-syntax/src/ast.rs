@@ -35,6 +35,41 @@ pub enum BinaryOp {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypeExpr {
+    Named(String),
+    Array(Box<TypeExpr>),
+    Fun {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InterpPart {
+    Text(String),
+    Expr(ExprId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub span: Span,
+    pub ty: Option<TypeExpr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssignTarget {
+    Name {
+        name: String,
+        name_span: Span,
+    },
+    Index {
+        target: Box<AssignTarget>,
+        index: ExprId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
@@ -43,9 +78,26 @@ pub struct Expr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i64),
+    /// Bits of an `f64`.
+    Float(u64),
     Bool(bool),
     Str(String),
+    Interp(Vec<InterpPart>),
     Ident(String),
+    Array(Vec<ExprId>),
+    Index {
+        target: ExprId,
+        index: ExprId,
+    },
+    Slice {
+        target: ExprId,
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+    },
+    Range {
+        start: ExprId,
+        end: ExprId,
+    },
     Unary {
         op: UnaryOp,
         expr: ExprId,
@@ -81,17 +133,25 @@ pub enum StmtKind {
     Let {
         name: String,
         name_span: Span,
+        ty: Option<TypeExpr>,
         init: ExprId,
     },
     Assign {
-        name: String,
-        name_span: Span,
+        target: AssignTarget,
         value: ExprId,
     },
     While {
         cond: ExprId,
         body: ExprId,
     },
+    For {
+        name: String,
+        name_span: Span,
+        iter: ExprId,
+        body: ExprId,
+    },
+    Break,
+    Continue,
     Return {
         value: ExprId,
     },
@@ -102,7 +162,8 @@ pub enum StmtKind {
 pub struct Function {
     pub name: String,
     pub name_span: Span,
-    pub params: Vec<(String, Span)>,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
     pub body: ExprId,
     pub span: Span,
 }

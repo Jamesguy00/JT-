@@ -1,26 +1,37 @@
 //! Tree-walk interpreter for JT-.
 //!
 //! A [`Session`] keeps globals and functions between chunks, which is what
-//! the REPL needs. Each chunk is parsed, name-resolved, and then executed.
-//! A failed chunk does not keep the bindings it introduced.
+//! the REPL needs. Each chunk is parsed, name-resolved, type-checked, and
+//! then executed. A failed chunk does not keep the bindings it introduced.
 
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 
-use jtminus_resolve::{builtin_seed, resolve, Extern, ResolveSeed, ResolvedChunk};
+use jtminus_resolve::{
+    builtin_seed, resolve, Extern, ResolveSeed, ResolvedChunk, ResolvedFunction,
+};
 use jtminus_syntax::{parse, render, Diagnostic, Span};
 
 mod interpret;
 
-pub use interpret::Output;
+pub use interpret::{Backend, Output, TreeWalk};
 
-/// A runtime value. Milestone 0.1 is dynamically typed.
+/// A runtime value.
+///
+/// Floats are stored as IEEE-754 bit patterns so this type can stay [`Eq`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Int(i64),
+    /// Bits of an `f64`.
+    Float(u64),
     Bool(bool),
     Str(String),
+    Array(Vec<Value>),
+    Range {
+        start: i64,
+        end: i64,
+    },
     Unit,
 }
 
@@ -28,8 +39,11 @@ impl Value {
     fn type_name(&self) -> &'static str {
         match self {
             Value::Int(_) => "int",
+            Value::Float(_) => "float",
             Value::Bool(_) => "bool",
             Value::Str(_) => "string",
+            Value::Array(_) => "array",
+            Value::Range { .. } => "range",
             Value::Unit => "unit",
         }
     }
@@ -39,8 +53,20 @@ impl std::fmt::Display for Value {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Value::Int(value) => write!(formatter, "{value}"),
+            Value::Float(bits) => write!(formatter, "{}", f64::from_bits(*bits)),
             Value::Bool(value) => write!(formatter, "{value}"),
             Value::Str(value) => write!(formatter, "{value}"),
+            Value::Array(items) => {
+                write!(formatter, "[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        write!(formatter, ", ")?;
+                    }
+                    write!(formatter, "{item}")?;
+                }
+                write!(formatter, "]")
+            }
+            Value::Range { start, end } => write!(formatter, "{start}..{end}"),
             Value::Unit => write!(formatter, "()"),
         }
     }
@@ -57,6 +83,7 @@ pub enum RuntimeErrorKind {
     DivisionByZero,
     RemainderByZero,
     Overflow,
+    IndexOutOfBounds,
     TypeError(String),
     CallStackOverflow,
 }
@@ -67,6 +94,7 @@ impl RuntimeError {
             RuntimeErrorKind::DivisionByZero => "division by zero".to_string(),
             RuntimeErrorKind::RemainderByZero => "remainder by zero".to_string(),
             RuntimeErrorKind::Overflow => "integer overflow".to_string(),
+            RuntimeErrorKind::IndexOutOfBounds => "index out of bounds".to_string(),
             RuntimeErrorKind::TypeError(message) => message.clone(),
             RuntimeErrorKind::CallStackOverflow => "call stack overflow".to_string(),
         }
@@ -92,13 +120,19 @@ impl EvalError {
     }
 }
 
+/// Globals, functions, and output shared by every [`Backend`].
+#[derive(Debug)]
+pub struct ExecEnv {
+    pub globals: Vec<Value>,
+    pub functions: Vec<ResolvedFunction>,
+    pub output: Output,
+}
+
 /// Bindings and function bodies that survive from one chunk to the next.
 #[derive(Debug)]
 pub struct Session {
     names: HashMap<String, Extern>,
-    globals: Vec<Value>,
-    functions: Vec<jtminus_resolve::ResolvedFunction>,
-    output: Output,
+    env: ExecEnv,
 }
 
 impl Default for Session {
@@ -120,14 +154,16 @@ impl Session {
         }
         Self {
             names,
-            globals: Vec::new(),
-            functions: Vec::new(),
-            output,
+            env: ExecEnv {
+                globals: Vec::new(),
+                functions: Vec::new(),
+                output,
+            },
         }
     }
 
     pub fn output(&self) -> String {
-        match &self.output {
+        match &self.env.output {
             Output::Capture(buffer) => String::from_utf8_lossy(buffer).into_owned(),
             Output::Inherit => String::new(),
         }
@@ -143,35 +179,32 @@ impl Session {
                 .iter()
                 .map(|(name, binding)| (name.clone(), *binding))
                 .collect(),
-            global_count: self.globals.len() as u32,
-            function_count: self.functions.len() as u32,
+            global_count: self.env.globals.len() as u32,
+            function_count: self.env.functions.len() as u32,
         };
         let chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
-        self.execute(chunk)
+        // A chunk that fails type checking is not executed.
+        jtminus_resolve::typecheck(&chunk).map_err(EvalError::Diagnostics)?;
+        self.execute(&chunk)
     }
 
-    fn execute(&mut self, chunk: ResolvedChunk) -> Result<Value, EvalError> {
+    fn execute(&mut self, chunk: &ResolvedChunk) -> Result<Value, EvalError> {
         let saved_names = self.names.clone();
-        let saved_functions = self.functions.len();
-        let saved_globals = self.globals.len();
-        for (name, binding) in chunk.new_bindings {
-            self.names.insert(name, binding);
+        let saved_functions = self.env.functions.len();
+        let saved_globals = self.env.globals.len();
+        for (name, binding) in &chunk.new_bindings {
+            self.names.insert(name.clone(), *binding);
         }
-        self.functions.extend(chunk.functions);
-        self.globals
+        self.env.functions.extend(chunk.functions.iter().cloned());
+        self.env
+            .globals
             .resize(chunk.global_count as usize, Value::Unit);
-        let result = interpret::execute(
-            &self.functions,
-            &mut self.globals,
-            &mut self.output,
-            &chunk.top,
-            &chunk.body,
-            chunk.tail,
-        );
+        let mut backend = TreeWalk;
+        let result = backend.execute(chunk, &mut self.env);
         if result.is_err() {
             self.names = saved_names;
-            self.functions.truncate(saved_functions);
-            self.globals.truncate(saved_globals);
+            self.env.functions.truncate(saved_functions);
+            self.env.globals.truncate(saved_globals);
         }
         result.map_err(EvalError::Runtime)
     }
@@ -191,6 +224,10 @@ mod tests {
 
     fn value(source: &str) -> Value {
         run(source).unwrap().0
+    }
+
+    fn float(value: f64) -> Value {
+        Value::Float(value.to_bits())
     }
 
     #[test]
@@ -304,9 +341,12 @@ mod tests {
             Err(EvalError::Runtime(error)) => assert_eq!(error.kind, RuntimeErrorKind::Overflow),
             other => panic!("expected overflow, got {other:?}"),
         }
-        match run("1 + true") {
-            Err(EvalError::Runtime(error)) => {
-                assert!(error.message().contains("type error"));
+        let source = "1 + true";
+        match run(source) {
+            Err(error @ EvalError::Diagnostics(_)) => {
+                let rendered = error.render("bad.jtm", source);
+                assert!(rendered.contains("type error"), "{rendered}");
+                assert!(rendered.contains("1 + true"), "{rendered}");
             }
             other => panic!("expected a type error, got {other:?}"),
         }
@@ -332,8 +372,158 @@ mod tests {
 
         let error_source = fs::read_to_string(root.join("error.jtm")).unwrap();
         let error = run(&error_source).unwrap_err();
+        assert!(matches!(error, EvalError::Runtime(_)));
         let rendered = error.render("error.jtm", &error_source);
         assert!(rendered.contains("division by zero"));
         assert!(rendered.contains("1 / 0"));
+        assert!(!rendered.contains("type error"));
+    }
+
+    #[test]
+    fn existing_programs_return_the_same_values() {
+        assert_eq!(value("1 + 2 * 3"), Value::Int(7));
+        assert_eq!(value("(1 + 2) * 3"), Value::Int(9));
+        assert_eq!(value("10 % 3"), Value::Int(1));
+        assert_eq!(value("-5 + 2"), Value::Int(-3));
+        assert_eq!(value("\"a\" + \"b\""), Value::Str("ab".to_string()));
+        assert_eq!(
+            value("let x = 1; let y = { let x = 5; x + 1 }; y * x"),
+            Value::Int(6)
+        );
+        assert_eq!(
+            value("let n = 0; while n < 4 { n = n + 1; } n"),
+            Value::Int(4)
+        );
+        assert_eq!(
+            value("fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(10)"),
+            Value::Int(55)
+        );
+        assert_eq!(value("fn early() { return 7; 1 } early()"), Value::Int(7));
+        let (result, output) = run("print(1 + 2);").unwrap();
+        assert_eq!(result, Value::Unit);
+        assert_eq!(output, "3\n");
+    }
+
+    #[test]
+    fn typecheck_failure_does_not_execute() {
+        let mut session = Session::new();
+        let source = "print(1); 1 + true";
+        match session.eval(source) {
+            Err(error @ EvalError::Diagnostics(_)) => {
+                let rendered = error.render("bad.jtm", source);
+                assert!(rendered.contains("type error"), "{rendered}");
+                assert!(rendered.contains("1 + true"), "{rendered}");
+            }
+            other => panic!("expected a type error, got {other:?}"),
+        }
+        assert_eq!(session.output(), "");
+    }
+
+    #[test]
+    fn indexes_arrays_and_strings() {
+        assert_eq!(value("[1, 2, 3][1]"), Value::Int(2));
+        assert_eq!(value("[1, 2, 3]").to_string(), "[1, 2, 3]");
+        assert_eq!(value("let a = [1, 2]; a[0] = 9; a[0]"), Value::Int(9));
+        assert_eq!(
+            value("let a = [1, 2, 3]; a[1] = 9; a"),
+            Value::Array(vec![Value::Int(1), Value::Int(9), Value::Int(3)])
+        );
+        assert_eq!(
+            value("let a = [[1, 2], [3, 4]]; a[1][0] = 9; a[1][0]"),
+            Value::Int(9)
+        );
+        assert_eq!(
+            value("let a = [[1, 2], [3, 4]]; a[1][0] = 9; a[0][0]"),
+            Value::Int(1)
+        );
+        assert_eq!(value("\"ab\"[1]"), Value::Str("b".to_string()));
+        assert_eq!(value("\"ab\"[0]"), Value::Str("a".to_string()));
+        assert_eq!(value("\"hé\"[1]"), Value::Str("é".to_string()));
+        assert_eq!(value("\"hello\"[1..4]"), Value::Str("ell".to_string()));
+        assert_eq!(value("\"hé\"[0..2]"), Value::Str("hé".to_string()));
+        assert_eq!(
+            value("[1, 2, 3, 4][1..3]"),
+            Value::Array(vec![Value::Int(2), Value::Int(3)])
+        );
+        assert_eq!(
+            value("[1, 2, 3][1..]"),
+            Value::Array(vec![Value::Int(2), Value::Int(3)])
+        );
+        assert_eq!(
+            value("[1, 2, 3][..2]"),
+            Value::Array(vec![Value::Int(1), Value::Int(2)])
+        );
+        match run("[1][3]") {
+            Err(EvalError::Runtime(error)) => {
+                assert_eq!(error.kind, RuntimeErrorKind::IndexOutOfBounds);
+                assert_eq!(error.message(), "index out of bounds");
+            }
+            other => panic!("expected an index error, got {other:?}"),
+        }
+        match run("\"ab\"[-1]") {
+            Err(EvalError::Runtime(error)) => {
+                assert_eq!(error.kind, RuntimeErrorKind::IndexOutOfBounds);
+            }
+            other => panic!("expected an index error, got {other:?}"),
+        }
+        match run("\"ab\"[0..3]") {
+            Err(EvalError::Runtime(error)) => {
+                assert_eq!(error.kind, RuntimeErrorKind::IndexOutOfBounds);
+            }
+            other => panic!("expected an index error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn loops_ranges_floats_and_interpolation() {
+        assert_eq!(
+            value("let s = 0; for i in 0..3 { s = s + i; } s"),
+            Value::Int(3)
+        );
+        assert_eq!(value("0..10").to_string(), "0..10");
+        assert_eq!(
+            value("let n = 0; while n < 10 { n = n + 1; if n == 4 { break; } } n"),
+            Value::Int(4)
+        );
+        assert_eq!(
+            value("let s = 0; let n = 0; while n < 5 { n = n + 1; if n == 3 { continue; } s = s + n; } s"),
+            Value::Int(12)
+        );
+        assert_eq!(
+            value("let s = 0; for i in 0..5 { if i == 2 { continue; } s = s + i; } s"),
+            Value::Int(8)
+        );
+        assert_eq!(
+            value("let n = 0; while n < 3 { let m = 0; while m < 5 { if m == 2 { break; } m = m + 1; } n = n + 1; } n"),
+            Value::Int(3)
+        );
+        assert_eq!(
+            value("fn f() { let n = 0; while n < 10 { n = n + 1; if n == 3 { break; } } n } f()"),
+            Value::Int(3)
+        );
+        assert_eq!(
+            value(
+                "fn f() { let s = 0; for i in 0..4 { if i == 1 { continue; } s = s + i; } s } f()"
+            ),
+            Value::Int(5)
+        );
+        assert_eq!(value("1 + 2.5"), float(3.5));
+        assert_eq!(value("1 + 2.5").to_string(), "3.5");
+        assert_eq!(value("2.5 + 1"), float(3.5));
+        assert_eq!(value("-2.5"), float(-2.5));
+        assert_eq!(value("5 / 2.0"), float(2.5));
+        assert_eq!(value("1 < 2.5"), Value::Bool(true));
+        let interpolated = value("\"n={1 + 1}\"");
+        assert_eq!(interpolated, Value::Str("n=2".to_string()));
+        assert_eq!(interpolated.to_string(), "n=2");
+        let (result, output) = run("print([1, 2]); print(1 + 2.5); print(0..3);").unwrap();
+        assert_eq!(result, Value::Unit);
+        assert_eq!(output, "[1, 2]\n3.5\n0..3\n");
+        match run("1.0 / 0") {
+            Err(EvalError::Runtime(error)) => {
+                assert_eq!(error.kind, RuntimeErrorKind::DivisionByZero);
+            }
+            other => panic!("expected division by zero, got {other:?}"),
+        }
     }
 }

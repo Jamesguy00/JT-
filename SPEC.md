@@ -1,0 +1,101 @@
+# JT- language specification
+
+This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.2 is current. `ROADMAP.md` lists what comes next.
+
+## Source
+
+A program is a sequence of top-level functions and statements, optionally ending in an expression. Files use the `.jtm` extension and UTF-8.
+
+Whitespace is ignored. A comment starts with `//` and runs to the end of the line.
+
+## Lexical grammar
+
+```
+ident   = (letter | "_") (letter | digit | "_")*
+int     = digit+
+float   = digit+ "." digit+
+string  = '"' { string-piece } '"'
+```
+
+A string piece is an escape (`\n`, `\t`, `\"`, `\\`), a literal character other than `"`, `\`, or newline, a doubled brace (`{{` or `}}`), or an interpolation `{ expr }`. The expression inside braces uses the expression grammar, including nested strings. An unknown escape, a raw newline, or an unclosed quote is an error. An integer that does not fit in `i64` is an error. `1.` is not a float. `1..2` is an integer, `..`, and an integer.
+
+Keywords: `fn`, `let`, `return`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `true`, `false`.
+
+## Types
+
+```
+type = "fn" "(" [type {"," type}] ")" "->" type
+     | "[" type "]"
+     | "int" | "float" | "bool" | "str" | "unit"
+     | "(" type ")"
+```
+
+`range` is the type of `start..end`. It is not written as an annotation. Annotations are optional. A `let` without a type takes the type of its initializer. A parameter or result without a type is inferred from the function body and from call sites. Every function is declared before its body is checked, so recursion type-checks. A type variable that is still free at the end of the chunk becomes `unit`, except the element type of an empty array, which is the error `cannot infer element type`. An unknown annotation name is `unknown type`.
+
+`print` accepts one value of any type and returns `unit`.
+
+Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a float. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type and accept `int`, `float`, `bool`, `str`, and `unit`. `&&` and `||` require `bool`. `+` also concatenates two strings.
+
+An `if` with `else` has the type of both branches, which must match. An `if` without `else` has type `unit`, and its then-branch must have type `unit`. A block's type is its trailing expression, or `unit`. `while` requires a `bool` condition. `for` accepts an array (the binding is the element), a string (the binding is `str`), or a range (the binding is `int`).
+
+Type errors are static. They name the span of the offending expression and are rendered with the source line and carets. A chunk that fails to type-check does not run.
+
+## Expressions
+
+Precedence, tightest first. Infix operators are left-associative.
+
+| Level | Forms |
+| --- | --- |
+| primary | literals, names, `(expr)`, `{ block }`, `[expr, ...]`, `"...{expr}..."` |
+| postfix | calls, `[index]`, `[start..end]`, `[start..]`, `[..end]`, `[..]` |
+| unary | `-`, `!` |
+| product | `*`, `/`, `%` |
+| sum | `+`, `-` |
+| range | `..` (exclusive end) |
+| comparison | `<`, `<=`, `>`, `>=` |
+| equality | `==`, `!=` |
+| and | `&&` |
+| or | `\|\|` |
+
+`&&` and `||` evaluate the right side only when the left side does not decide the result. `/` and `%` by zero, and integer overflow, are runtime errors. A string index or slice counts Unicode scalar values, not bytes, and returns a string. An array index returns the element. An array slice returns a new array. An index or slice outside the value is the runtime error `index out of bounds`. Interpolation converts each hole with the same display form as `print` and yields a string.
+
+`-` accepts `int` or `float`. `!` accepts `bool`.
+
+## Statements
+
+```
+let name [: type] = expr;
+lvalue = expr;
+while expr { block }
+for name in expr { block }
+break;
+continue;
+return expr;
+```
+
+An lvalue is a name followed by zero or more `[expr]` indexes. Only array indexes may be assigned. `break` and `continue` are valid inside the body of a `while` or `for`, including nested blocks, and not inside a function declared there. `for` binds its name for the body only. The iterator is resolved outside that binding. `let` resolves its initializer before the new name is bound. A second binding of the same name in one block is an error. An inner block may shadow an outer name.
+
+`if expr { block } else { block }` and `else if` are expressions. A block may end in an expression, which is its value. `if` and block expressions may omit a semicolon when another statement follows. Other expression statements need a semicolon unless they are the value of the enclosing block or program.
+
+## Functions
+
+```
+fn name(param, ...) [-> type] { block }
+param = name [: type]
+```
+
+Functions are top-level and visible throughout the chunk, including their own bodies. A nested `fn` is a syntax error. Duplicate parameters are errors. Calls pass arguments by value and must match the parameter count. `return expr;` leaves the function. Otherwise the body value is the result. `return` outside a function is an error. The call stack is limited to 64 frames.
+
+## Names and failures
+
+`print` is built in. Any other missing name is an undefined variable. Functions and `print` are not assignable variables.
+
+A chunk that fails to parse, resolve, type-check, or run does not keep the bindings it introduced. Output that was already printed stays.
+
+## Programs and the REPL
+
+`jtminus run file.jtm` executes one chunk. The final value is not printed. `print` writes the display form and a newline. Errors include the file name, line, column, source line, and carets. The process exits with status 1.
+
+With no arguments, `jtminus` reads entries from standard input. The prompt is `> `. An entry may span lines until braces, parentheses, and strings are closed. A non-unit value is printed. Bindings and functions survive across entries.
+
+Display forms: integers in decimal, floats in their decimal form, `true` and `false`, string contents, `()`, arrays as `[1, 2, 3]`, and ranges as `0..10`.
