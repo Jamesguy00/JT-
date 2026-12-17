@@ -64,6 +64,41 @@ impl Backend for TreeWalk {
     }
 }
 
+impl TreeWalk {
+    /// Call a function that is already installed in `env`. `index` is its slot.
+    pub fn call_function(
+        &mut self,
+        index: usize,
+        env: &mut ExecEnv,
+        structs: &[StructDef],
+        enums: &[EnumDef],
+    ) -> Result<Value, RuntimeError> {
+        let top = Hir {
+            exprs: Vec::new(),
+            stmts: Vec::new(),
+            symbols: Vec::new(),
+        };
+        let span = env.functions[index].span;
+        let mut vm = Vm {
+            functions: &env.functions,
+            closures: &mut env.closures,
+            structs,
+            enums,
+            top: &top,
+            globals: &mut env.globals,
+            output: &mut env.output,
+            base: &env.base_dir,
+            frames: Vec::new(),
+        };
+        match vm.call(index, Vec::new(), span) {
+            Ok(value) | Err(Early::Return(value)) => Ok(value),
+            Err(Early::Break(span)) => Err(outside_loop(span, "break outside of a loop")),
+            Err(Early::Continue(span)) => Err(outside_loop(span, "continue outside of a loop")),
+            Err(Early::Error(error)) => Err(error),
+        }
+    }
+}
+
 enum Early {
     Return(Value),
     Break(Span),

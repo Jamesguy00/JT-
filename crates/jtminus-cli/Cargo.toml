@@ -11,3 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 jtminus-eval = { path = "../jtminus-eval" }
+jtminus-syntax = { path = "../jtminus-syntax" }

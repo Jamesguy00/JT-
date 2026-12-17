@@ -12,16 +12,16 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Teaching errors. Every diagnostic keeps its reason and adds a `help:` line with one concrete fix. A type parameter is printed by its name, so `x + 1` inside `fn bad<T>(x: T)` says `cannot add T and int`.
 - [x] Files. `read`, `write`, and `lines` return `Result`. A missing file is `Err`, which a program can `match`. `examples/files.jtm` reads `examples/math.jtm`.
 - [x] Strings and maps. `split`, `join`, `contains`, `trim`, and `Map<K, V>` with `map`, `insert`, `get`, and `keys`. `examples/words.jtm` counts words.
+- [x] Tooling commands. `jtminus check` type-checks a file and its imports without running them. `jtminus test` runs every `fn test_...()` and continues after a failure. `jtminus fmt` rewrites a file in a stable layout and keeps `//` comments. `examples/tests.jtm` is a small suite.
 
-That is a typed interpreter that can handle files, strings, and maps. It is the foundation, not the finished language.
+That is a typed interpreter with files, strings, maps, and the commands to check, test, and format a program. It is the foundation, not the finished language.
 
 ## Still to build
 
 Work proceeds in this order. Each item should land with tests, an example, and an update to `SPEC.md`.
 
-1. **Tooling.** `jtminus check` type-checks a file and the files it imports, and does not run them. `jtminus test` and `jtminus fmt` are still missing. The REPL keeps working.
-2. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
-3. **Editor support, then larger programs.** A small language server after `check` exists. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
+1. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
+2. **Editor support, then larger programs.** A small language server. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
 
 ## Design decisions
 
@@ -117,6 +117,6 @@ These are the present gaps. The build order is in "Still to build".
 - Closures do not take their own type parameters.
 - A map is a value built with `map` and `insert`. It is not a literal, and `for` walks `keys(map)` rather than the map itself.
 - The only backend is the tree-walk interpreter.
-- There is no formatter, check-only mode, test runner, or language server.
+- There is no language server. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.
 - The REPL prints `> ` before each read, including once more when input ends.

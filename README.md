@@ -18,17 +18,17 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 - Functions, methods, and closures that capture by value.
 - `import "file.jtm";`, loaded once, with cycles rejected.
 - Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `map`, `insert`, `get`, and `keys`. File failures are `Result` values. `Map<K, V>` keeps keys in insertion order.
-- `jtminus run file.jtm`, and a REPL when `jtminus` is started with no arguments.
+- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, and `jtminus fmt`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 
 ## Still to build
 
 These are the gaps between the interpreter and the language above. The order is the build order.
 
-1. **Tests and formatting as commands.** `jtminus check` type-checks a file without running it. There is no `jtminus test` or formatter.
-2. **A faster runtime** that matches the tree walk, then editor support.
+1. **A faster runtime** that matches the tree walk on every example and test, including the 64-frame limit.
+2. **Editor support, then a larger program.** A language server, then a substantial JT- program that uses files, maps, and tests. Self-hosting follows that program.
 
-`jtminus check`, `jtminus test`, and `jtminus fmt` are the next work. A bytecode VM and a language server come after those commands.
+The next piece of work is the bytecode VM. It has to agree with the tree-walk interpreter.
 
 ## A first program
 
@@ -51,6 +51,8 @@ print(fib(10));
 ```bash
 cargo run -p jtminus-cli -- run examples/arithmetic.jtm
 cargo run -p jtminus-cli -- check examples/words.jtm
+cargo run -p jtminus-cli -- test examples/tests.jtm
+cargo run -p jtminus-cli -- fmt examples/tests.jtm
 cargo run -p jtminus-cli
 ```
 

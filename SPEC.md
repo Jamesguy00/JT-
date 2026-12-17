@@ -160,6 +160,10 @@ A chunk that fails to parse, resolve, type-check, or run does not keep the bindi
 
 `jtminus run file.jtm` executes one chunk. The final value is not printed. `print` writes the display form and a newline. `jtminus check file.jtm` type-checks that file and the files it imports, and does not run them. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
 
+`jtminus test file.jtm` runs the file, then calls each function whose name starts with `test_` and that takes no parameters. A function such as `fn test_add(n: int)` is reported as `a test takes no arguments` and is not called. `assert` is the usual check. One failure does not skip the remaining tests. The command prints `ok name` or `fail name`, then `N passed, M failed`. It exits with status 1 when any test fails or the file itself fails to type-check. A file with no `test_` functions prints `0 tests` and exits with status 0. Functions named `test_` in an imported file are not part of this run. The file's top level runs as setup, so a test file should not print there.
+
+`jtminus fmt file.jtm` parses the file and writes it back in a stable layout: two-space indents, spaces around operators, and a trailing newline. `//` comments that are outside strings are kept. Running `jtminus fmt` again does not change the file. A syntax error is printed and the file is left as it was.
+
 With no arguments, `jtminus` reads entries from standard input. The prompt is `> `. An entry may span lines until braces, parentheses, and strings are closed. A non-unit value is printed. Bindings and functions survive across entries.
 
 Display forms: integers in decimal, floats in their decimal form, `true` and `false`, string contents, `()`, arrays as `[1, 2, 3]`, and ranges as `0..10`.

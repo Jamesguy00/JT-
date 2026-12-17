@@ -142,6 +142,50 @@ fn check_reports_a_type_error_without_running() {
 }
 
 #[test]
+fn runs_tests_and_formats_a_file() {
+    let suite = jtminus(&["test", example("tests.jtm").to_str().unwrap()], None);
+    assert!(suite.status.success(), "{}", text(&suite.stderr));
+    assert_eq!(
+        text(&suite.stdout),
+        "ok test_add\nok test_trim\n2 passed, 0 failed\n"
+    );
+    let quiet = jtminus(&["run", example("tests.jtm").to_str().unwrap()], None);
+    assert!(quiet.status.success(), "{}", text(&quiet.stderr));
+    assert!(text(&quiet.stdout).is_empty());
+
+    let path =
+        std::env::temp_dir().join(format!("jtminus-failing-tests-{}.jtm", std::process::id()));
+    fs::write(
+        &path,
+        "fn test_bad() { assert(false); }\nfn test_ok() { assert(true); }\n",
+    )
+    .unwrap();
+    let failing = jtminus(&["test", path.to_str().unwrap()], None);
+    assert_eq!(failing.status.code(), Some(1));
+    let stdout = text(&failing.stdout);
+    assert!(stdout.contains("fail test_bad"), "{stdout}");
+    assert!(stdout.contains("ok test_ok"), "{stdout}");
+    assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
+    assert!(text(&failing.stderr).contains("assertion failed"));
+
+    let messy = std::env::temp_dir().join(format!("jtminus-fmt-{}.jtm", std::process::id()));
+    fs::write(&messy, "// keep me\nlet n=1+2*3;\nprint(n);\n").unwrap();
+    let formatted = jtminus(&["fmt", messy.to_str().unwrap()], None);
+    assert!(formatted.status.success(), "{}", text(&formatted.stderr));
+    let body = fs::read_to_string(&messy).unwrap();
+    assert!(body.contains("// keep me"), "{body}");
+    assert!(body.contains("1 + 2 * 3"), "{body}");
+    let again = jtminus(&["fmt", messy.to_str().unwrap()], None);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(fs::read_to_string(&messy).unwrap(), body);
+    let ran = jtminus(&["run", messy.to_str().unwrap()], None);
+    assert!(ran.status.success(), "{}", text(&ran.stderr));
+    assert_eq!(text(&ran.stdout), "7\n");
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&messy);
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

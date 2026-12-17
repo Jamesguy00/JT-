@@ -1,0 +1,725 @@
+//! Reprint a parsed program in a stable layout.
+//!
+//! `//` comments outside of strings are kept and placed before the next
+//! item. The printer does not try to keep the original spacing.
+
+use crate::ast::{
+    AssignTarget, Ast, BinaryOp, EnumDecl, ExprId, ExprKind, FieldDecl, Function, Import,
+    InterpPart, MatchArm, Param, Pattern, StmtId, StmtKind, StructDecl, TypeExpr, UnaryOp,
+    VariantDecl,
+};
+use crate::parse;
+use crate::token::SyntaxError;
+
+/// Parse `source` and print it in canonical form.
+pub fn format_source(source: &str) -> Result<String, SyntaxError> {
+    let ast = parse(source)?;
+    Ok(print_ast(&ast, source))
+}
+
+fn print_ast(ast: &Ast, source: &str) -> String {
+    let mut printer = Printer {
+        ast,
+        comments: comments(source),
+        comment_at: 0,
+        out: String::new(),
+        indent: 0,
+        at_line_start: true,
+    };
+    let mut items = Vec::new();
+    for import in &ast.imports {
+        items.push((import.span.start, Item::Import(import)));
+    }
+    for decl in &ast.structs {
+        items.push((decl.span.start, Item::Struct(decl)));
+    }
+    for decl in &ast.enums {
+        items.push((decl.span.start, Item::Enum(decl)));
+    }
+    for function in &ast.functions {
+        items.push((function.span.start, Item::Function(function)));
+    }
+    for stmt in &ast.top_stmts {
+        let span = ast.stmt(*stmt).span.start;
+        items.push((span, Item::Stmt(*stmt)));
+    }
+    if let Some(tail) = ast.tail {
+        items.push((ast.expr(tail).span.start, Item::Tail(tail)));
+    }
+    items.sort_by_key(|(start, _)| *start);
+    for (start, item) in items {
+        printer.flush_before(start);
+        if !printer.out.is_empty() && !printer.out.ends_with("\n\n") {
+            printer.newline();
+        }
+        match item {
+            Item::Import(import) => printer.import(import),
+            Item::Struct(decl) => printer.struct_decl(decl),
+            Item::Enum(decl) => printer.enum_decl(decl),
+            Item::Function(function) => printer.function(function),
+            Item::Stmt(stmt) => printer.stmt(stmt),
+            Item::Tail(expr) => printer.expr(expr, 0),
+        }
+        printer.newline();
+    }
+    printer.flush_before(u32::MAX);
+    if !printer.out.ends_with('\n') {
+        printer.out.push('\n');
+    }
+    printer.out
+}
+
+enum Item<'a> {
+    Import(&'a Import),
+    Struct(&'a StructDecl),
+    Enum(&'a EnumDecl),
+    Function(&'a Function),
+    Stmt(StmtId),
+    Tail(ExprId),
+}
+
+struct Printer<'a> {
+    ast: &'a Ast,
+    comments: Vec<(u32, String)>,
+    comment_at: usize,
+    out: String,
+    indent: usize,
+    at_line_start: bool,
+}
+
+impl Printer<'_> {
+    fn flush_before(&mut self, pos: u32) {
+        while self.comment_at < self.comments.len() && self.comments[self.comment_at].0 < pos {
+            let text = self.comments[self.comment_at].1.clone();
+            self.comment_at += 1;
+            self.newline();
+            self.push(&text);
+            self.newline();
+        }
+    }
+
+    fn newline(&mut self) {
+        if self.out.is_empty() {
+            return;
+        }
+        if !self.out.ends_with('\n') {
+            self.out.push('\n');
+        }
+        self.at_line_start = true;
+    }
+
+    fn push(&mut self, text: &str) {
+        if self.at_line_start {
+            for _ in 0..self.indent {
+                self.out.push_str("  ");
+            }
+            self.at_line_start = false;
+        }
+        self.out.push_str(text);
+    }
+
+    fn import(&mut self, import: &Import) {
+        self.push("import ");
+        self.push(&escape(&import.path));
+        self.push(";");
+    }
+
+    fn function(&mut self, function: &Function) {
+        self.push("fn ");
+        self.push(&function.name);
+        self.type_params(&function.type_params);
+        self.params(&function.params);
+        self.ret(function.ret.as_ref());
+        self.push(" ");
+        self.expr(function.body, 0);
+    }
+
+    fn struct_decl(&mut self, decl: &StructDecl) {
+        self.push("struct ");
+        self.push(&decl.name);
+        self.type_params(&decl.type_params);
+        self.push(" {");
+        self.indent += 1;
+        for field in &decl.fields {
+            self.newline();
+            self.field_decl(field);
+            self.push(",");
+        }
+        for method in &decl.methods {
+            self.newline();
+            self.push("fn ");
+            self.push(&method.name);
+            self.push("(");
+            if method.has_self {
+                self.push("self");
+                if !method.params.is_empty() {
+                    self.push(", ");
+                }
+            }
+            self.param_list(&method.params);
+            self.push(")");
+            self.ret(method.ret.as_ref());
+            self.push(" ");
+            self.expr(method.body, 0);
+        }
+        self.indent -= 1;
+        self.newline();
+        self.push("}");
+    }
+
+    fn field_decl(&mut self, field: &FieldDecl) {
+        self.push(&field.name);
+        self.push(": ");
+        self.ty(&field.ty);
+    }
+
+    fn enum_decl(&mut self, decl: &EnumDecl) {
+        self.push("enum ");
+        self.push(&decl.name);
+        self.type_params(&decl.type_params);
+        self.push(" {");
+        self.indent += 1;
+        for variant in &decl.variants {
+            self.newline();
+            self.variant(variant);
+            self.push(",");
+        }
+        self.indent -= 1;
+        self.newline();
+        self.push("}");
+    }
+
+    fn variant(&mut self, variant: &VariantDecl) {
+        self.push(&variant.name);
+        if !variant.fields.is_empty() {
+            self.push("(");
+            for (index, ty) in variant.fields.iter().enumerate() {
+                if index > 0 {
+                    self.push(", ");
+                }
+                self.ty(ty);
+            }
+            self.push(")");
+        }
+    }
+
+    fn type_params(&mut self, params: &[String]) {
+        if params.is_empty() {
+            return;
+        }
+        self.push("<");
+        for (index, param) in params.iter().enumerate() {
+            if index > 0 {
+                self.push(", ");
+            }
+            self.push(param);
+        }
+        self.push(">");
+    }
+
+    fn params(&mut self, params: &[Param]) {
+        self.push("(");
+        self.param_list(params);
+        self.push(")");
+    }
+
+    fn param_list(&mut self, params: &[Param]) {
+        for (index, param) in params.iter().enumerate() {
+            if index > 0 {
+                self.push(", ");
+            }
+            self.push(&param.name);
+            if let Some(ty) = &param.ty {
+                self.push(": ");
+                self.ty(ty);
+            }
+        }
+    }
+
+    fn ret(&mut self, ty: Option<&TypeExpr>) {
+        if let Some(ty) = ty {
+            self.push(" -> ");
+            self.ty(ty);
+        }
+    }
+
+    fn ty(&mut self, ty: &TypeExpr) {
+        match ty {
+            TypeExpr::Named(name) => self.push(name),
+            TypeExpr::App { name, args } => {
+                self.push(name);
+                self.push("<");
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.ty(arg);
+                }
+                self.push(">");
+            }
+            TypeExpr::Array(inner) => {
+                self.push("[");
+                self.ty(inner);
+                self.push("]");
+            }
+            TypeExpr::Fun { params, ret } => {
+                self.push("fn(");
+                for (index, param) in params.iter().enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.ty(param);
+                }
+                self.push(") -> ");
+                self.ty(ret);
+            }
+        }
+    }
+
+    fn stmt(&mut self, id: StmtId) {
+        match &self.ast.stmt(id).kind {
+            StmtKind::Let { name, ty, init, .. } => {
+                self.push("let ");
+                self.push(name);
+                if let Some(ty) = ty {
+                    self.push(": ");
+                    self.ty(ty);
+                }
+                self.push(" = ");
+                self.expr(*init, 0);
+                self.push(";");
+            }
+            StmtKind::Assign { target, value } => {
+                self.assign(target);
+                self.push(" = ");
+                self.expr(*value, 0);
+                self.push(";");
+            }
+            StmtKind::While { cond, body } => {
+                self.push("while ");
+                self.expr(*cond, 0);
+                self.push(" ");
+                self.expr(*body, 0);
+            }
+            StmtKind::For {
+                name, iter, body, ..
+            } => {
+                self.push("for ");
+                self.push(name);
+                self.push(" in ");
+                self.expr(*iter, 0);
+                self.push(" ");
+                self.expr(*body, 0);
+            }
+            StmtKind::Break => self.push("break;"),
+            StmtKind::Continue => self.push("continue;"),
+            StmtKind::Return { value } => {
+                self.push("return ");
+                self.expr(*value, 0);
+                self.push(";");
+            }
+            StmtKind::Expr(expr) => {
+                self.expr(*expr, 0);
+                self.push(";");
+            }
+        }
+    }
+
+    fn assign(&mut self, target: &AssignTarget) {
+        match target {
+            AssignTarget::Name { name, .. } => self.push(name),
+            AssignTarget::Index { target, index } => {
+                self.assign(target);
+                self.push("[");
+                self.expr(*index, 0);
+                self.push("]");
+            }
+            AssignTarget::Field { target, name, .. } => {
+                self.assign(target);
+                self.push(".");
+                self.push(name);
+            }
+        }
+    }
+
+    fn expr(&mut self, id: ExprId, min: u8) {
+        match &self.ast.expr(id).kind {
+            ExprKind::Int(value) => self.push(&value.to_string()),
+            ExprKind::Float(bits) => self.push(&format_float(*bits)),
+            ExprKind::Bool(value) => self.push(if *value { "true" } else { "false" }),
+            ExprKind::Str(value) => self.push(&escape(value)),
+            ExprKind::Interp(parts) => self.interp(parts),
+            ExprKind::Ident(name) => self.push(name),
+            ExprKind::Array(items) => {
+                self.push("[");
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.expr(*item, 0);
+                }
+                self.push("]");
+            }
+            ExprKind::Index { target, index } => {
+                self.expr(*target, 15);
+                self.push("[");
+                self.expr(*index, 0);
+                self.push("]");
+            }
+            ExprKind::Slice { target, start, end } => {
+                self.expr(*target, 15);
+                self.push("[");
+                if let Some(start) = start {
+                    self.expr(*start, 9);
+                }
+                self.push("..");
+                if let Some(end) = end {
+                    self.expr(*end, 9);
+                }
+                self.push("]");
+            }
+            ExprKind::Range { start, end } => {
+                self.wrap(8, min, |printer| {
+                    printer.expr(*start, 8);
+                    printer.push("..");
+                    printer.expr(*end, 9);
+                });
+            }
+            ExprKind::Unary { op, expr } => {
+                self.wrap(13, min, |printer| {
+                    printer.push(match op {
+                        UnaryOp::Neg => "-",
+                        UnaryOp::Not => "!",
+                    });
+                    printer.expr(*expr, 13);
+                });
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                let power = binary_power(*op);
+                self.wrap(power, min, |printer| {
+                    printer.expr(*lhs, power);
+                    printer.push(" ");
+                    printer.push(binary_text(*op));
+                    printer.push(" ");
+                    printer.expr(*rhs, power + 1);
+                });
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr(*callee, 15);
+                self.push("(");
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.expr(*arg, 0);
+                }
+                self.push(")");
+            }
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                self.push("if ");
+                self.expr(*cond, 0);
+                self.push(" ");
+                self.expr(*then_branch, 0);
+                if let Some(else_branch) = else_branch {
+                    self.push(" else ");
+                    self.expr(*else_branch, 0);
+                }
+            }
+            ExprKind::Block { stmts, tail } => {
+                self.push("{");
+                self.indent += 1;
+                for stmt in stmts {
+                    let start = self.ast.stmt(*stmt).span.start;
+                    self.flush_before(start);
+                    self.newline();
+                    self.stmt(*stmt);
+                }
+                if let Some(tail) = tail {
+                    let start = self.ast.expr(*tail).span.start;
+                    self.flush_before(start);
+                    self.newline();
+                    self.expr(*tail, 0);
+                }
+                self.indent -= 1;
+                self.newline();
+                self.push("}");
+            }
+            ExprKind::StructLit { name, fields, .. } => {
+                self.push(name);
+                self.push(" {");
+                for (index, field) in fields.iter().enumerate() {
+                    if index > 0 {
+                        self.push(",");
+                    }
+                    self.push(" ");
+                    self.push(&field.name);
+                    self.push(": ");
+                    self.expr(field.value, 0);
+                }
+                if fields.is_empty() {
+                    self.push("}");
+                } else {
+                    self.push(" }");
+                }
+            }
+            ExprKind::Field { target, name, .. } => {
+                self.expr(*target, 15);
+                self.push(".");
+                self.push(name);
+            }
+            ExprKind::Construct {
+                enum_name,
+                variant,
+                args,
+            } => {
+                if let Some(enum_name) = enum_name {
+                    self.push(enum_name);
+                    self.push("::");
+                }
+                self.push(variant);
+                if !args.is_empty() {
+                    self.push("(");
+                    for (index, arg) in args.iter().enumerate() {
+                        if index > 0 {
+                            self.push(", ");
+                        }
+                        self.expr(*arg, 0);
+                    }
+                    self.push(")");
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.push("match ");
+                self.expr(*scrutinee, 0);
+                self.push(" {");
+                self.indent += 1;
+                for arm in arms {
+                    self.newline();
+                    self.arm(arm);
+                    self.push(",");
+                }
+                self.indent -= 1;
+                self.newline();
+                self.push("}");
+            }
+            ExprKind::Try(inner) => {
+                self.expr(*inner, 15);
+                self.push("?");
+            }
+            ExprKind::Closure { params, ret, body } => {
+                self.push("fn ");
+                self.params(params);
+                self.ret(ret.as_ref());
+                self.push(" ");
+                self.expr(*body, 0);
+            }
+        }
+    }
+
+    fn arm(&mut self, arm: &MatchArm) {
+        self.pattern(&arm.pattern);
+        if let Some(guard) = arm.guard {
+            self.push(" if ");
+            self.expr(guard, 0);
+        }
+        self.push(" => ");
+        self.expr(arm.body, 0);
+    }
+
+    fn pattern(&mut self, pattern: &Pattern) {
+        match pattern {
+            Pattern::Wild { .. } => self.push("_"),
+            Pattern::Bind { name, .. } => self.push(name),
+            Pattern::LitInt { value, .. } => self.push(&value.to_string()),
+            Pattern::LitFloat { bits, .. } => self.push(&format_float(*bits)),
+            Pattern::LitBool { value, .. } => self.push(if *value { "true" } else { "false" }),
+            Pattern::LitStr { value, .. } => self.push(&escape(value)),
+            Pattern::Variant {
+                enum_name,
+                variant,
+                fields,
+                ..
+            } => {
+                if let Some(enum_name) = enum_name {
+                    self.push(enum_name);
+                    self.push("::");
+                }
+                self.push(variant);
+                if !fields.is_empty() {
+                    self.push("(");
+                    for (index, field) in fields.iter().enumerate() {
+                        if index > 0 {
+                            self.push(", ");
+                        }
+                        self.pattern(field);
+                    }
+                    self.push(")");
+                }
+            }
+            Pattern::Struct { name, fields, .. } => {
+                self.push(name);
+                self.push(" {");
+                for (index, field) in fields.iter().enumerate() {
+                    if index > 0 {
+                        self.push(",");
+                    }
+                    self.push(" ");
+                    self.push(&field.name);
+                    if let Some(pattern) = &field.pattern {
+                        self.push(": ");
+                        self.pattern(pattern);
+                    }
+                }
+                if fields.is_empty() {
+                    self.push("}");
+                } else {
+                    self.push(" }");
+                }
+            }
+        }
+    }
+
+    fn interp(&mut self, parts: &[InterpPart]) {
+        self.push("\"");
+        for part in parts {
+            match part {
+                InterpPart::Text(text) => {
+                    for ch in text.chars() {
+                        match ch {
+                            '\\' => self.push("\\\\"),
+                            '"' => self.push("\\\""),
+                            '\n' => self.push("\\n"),
+                            '\t' => self.push("\\t"),
+                            '{' => self.push("{{"),
+                            '}' => self.push("}}"),
+                            other => self.push(&other.to_string()),
+                        }
+                    }
+                }
+                InterpPart::Expr(expr) => {
+                    self.push("{");
+                    self.expr(*expr, 0);
+                    self.push("}");
+                }
+            }
+        }
+        self.push("\"");
+    }
+
+    fn wrap(&mut self, power: u8, min: u8, body: impl FnOnce(&mut Self)) {
+        let paren = power < min;
+        if paren {
+            self.push("(");
+        }
+        body(self);
+        if paren {
+            self.push(")");
+        }
+    }
+}
+
+fn binary_power(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Or => 1,
+        BinaryOp::And => 3,
+        BinaryOp::Eq | BinaryOp::NotEq => 5,
+        BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => 7,
+        BinaryOp::Add | BinaryOp::Sub => 9,
+        BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 11,
+    }
+}
+
+fn binary_text(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::Add => "+",
+        BinaryOp::Sub => "-",
+        BinaryOp::Mul => "*",
+        BinaryOp::Div => "/",
+        BinaryOp::Rem => "%",
+        BinaryOp::Eq => "==",
+        BinaryOp::NotEq => "!=",
+        BinaryOp::Lt => "<",
+        BinaryOp::LtEq => "<=",
+        BinaryOp::Gt => ">",
+        BinaryOp::GtEq => ">=",
+        BinaryOp::And => "&&",
+        BinaryOp::Or => "||",
+    }
+}
+
+fn format_float(bits: u64) -> String {
+    let text = format!("{}", f64::from_bits(bits));
+    if text.contains('.') || text.contains('e') || text.contains('E') {
+        text
+    } else {
+        format!("{text}.0")
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn comments(source: &str) -> Vec<(u32, String)> {
+    let bytes = source.as_bytes();
+    let mut index = 0;
+    let mut found = Vec::new();
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'\\' {
+                    index += 2;
+                    continue;
+                }
+                if bytes[index] == b'"' {
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            let start = index;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            let text = source[start..index].trim_end().to_string();
+            found.push((start as u32, text));
+            continue;
+        }
+        index += 1;
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatting_is_stable_and_keeps_comments() {
+        let source = "// total\nlet a = 20;\nlet b = 22;\nprint(a + b * 2);\n";
+        let once = format_source(source).unwrap();
+        assert!(once.contains("// total"));
+        assert_eq!(format_source(&once).unwrap(), once);
+        let nested = format_source("print((1 + 2) * 3);\n").unwrap();
+        assert!(nested.contains("(1 + 2) * 3"), "{nested}");
+    }
+}

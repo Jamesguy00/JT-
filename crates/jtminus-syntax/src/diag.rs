@@ -111,6 +111,11 @@ fn syntax_hint(message: &str) -> Option<String> {
 }
 
 fn name_hint(message: &str) -> Option<String> {
+    if message == "a test takes no arguments" {
+        return Some(
+            "Remove the parameters. A test is `fn test_name() { assert(true); }`.".to_string(),
+        );
+    }
     if let Some(name) = quoted_after(message, "undefined variable ") {
         return Some(format!(
             "Declare it first with `let {name} = ...;`, or check the spelling."

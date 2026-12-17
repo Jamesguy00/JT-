@@ -210,6 +210,14 @@ pub struct ExecEnv {
     pub base_dir: PathBuf,
 }
 
+/// One `test_` function after `run_tests`.
+#[derive(Debug)]
+pub struct TestOutcome {
+    pub name: String,
+    /// `None` when the test returned normally.
+    pub failure: Option<EvalError>,
+}
+
 /// Bindings and function bodies that survive from one chunk to the next.
 #[derive(Debug)]
 pub struct Session {
@@ -274,6 +282,74 @@ impl Session {
     /// Run a file. `import` paths are resolved relative to that file.
     pub fn eval_file(&mut self, path: &Path) -> Result<Value, EvalError> {
         self.load_file(path, true)
+    }
+
+    /// Run every `fn test_...()` in `path`. The file's top level runs first.
+    /// A failing test does not stop the later tests. A test with parameters
+    /// is reported and not called. Imports' `test_` functions are not run.
+    pub fn run_tests(&mut self, path: &Path) -> Result<Vec<TestOutcome>, EvalError> {
+        let source = std::fs::read_to_string(path).map_err(|error| {
+            EvalError::Diagnostics(vec![Diagnostic::error(
+                Span::new(0, 0),
+                format!("could not read {}: {error}", path.display()),
+            )])
+        })?;
+        let ast = parse(&source).map_err(|error| {
+            EvalError::Diagnostics(vec![Diagnostic::error(error.span, error.message)])
+        })?;
+        let tests: Vec<(String, bool, Span)> = ast
+            .functions
+            .iter()
+            .filter(|function| function.name.starts_with("test_"))
+            .map(|function| {
+                (
+                    function.name.clone(),
+                    function.params.is_empty(),
+                    function.span,
+                )
+            })
+            .collect();
+        self.eval_file(path)?;
+        let mut outcomes = Vec::with_capacity(tests.len());
+        for (name, takes_nothing, span) in tests {
+            if !takes_nothing {
+                outcomes.push(TestOutcome {
+                    name,
+                    failure: Some(EvalError::Diagnostics(vec![Diagnostic::error(
+                        span,
+                        "a test takes no arguments".to_string(),
+                    )])),
+                });
+                continue;
+            }
+            let failure = self.call_function(&name).err();
+            outcomes.push(TestOutcome { name, failure });
+        }
+        Ok(outcomes)
+    }
+
+    /// Call a zero-argument function installed in this session.
+    pub fn call_function(&mut self, name: &str) -> Result<Value, EvalError> {
+        let (index, arity) = match self.names.get(name).copied() {
+            Some(Extern::Function { index, arity }) => (index, arity),
+            _ => {
+                return Err(EvalError::Diagnostics(vec![Diagnostic::error(
+                    Span::new(0, 0),
+                    format!("no function `{name}`"),
+                )]));
+            }
+        };
+        if arity != 0 {
+            let span = self.env.functions[index as usize].span;
+            return Err(EvalError::Diagnostics(vec![Diagnostic::error(
+                span,
+                format!("`{name}` takes no arguments"),
+            )]));
+        }
+        let mut backend = TreeWalk;
+        backend
+            .call_function(index as usize, &mut self.env, &self.structs, &self.enums)
+            .map_err(EvalError::Runtime)
     }
 
     fn load_file(&mut self, path: &Path, execute: bool) -> Result<Value, EvalError> {
@@ -931,5 +1007,94 @@ mod tests {
             value("fn first(items: [int]) -> Option<int> { if items == [] { None } else { Some(items[0]) } } match first([4]) { Some(n) => n, None => 0, }"),
             Value::Int(4)
         );
+    }
+
+    #[test]
+    fn tests_keep_going_after_one_fails() {
+        let dir = std::env::temp_dir().join(format!("jtminus-suite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("suite.jtm");
+        let source = "fn test_ok() { assert(true); }\n\
+                      fn test_bad() { assert(false); }\n\
+                      fn test_later() { assert(1 == 1); }\n\
+                      fn test_args(n: int) { assert(n == 0); }\n";
+        fs::write(&path, source).unwrap();
+        let mut session = Session::new();
+        let outcomes = session.run_tests(&path).unwrap();
+        assert_eq!(outcomes.len(), 4);
+        assert!(outcomes[0].failure.is_none());
+        assert_eq!(outcomes[0].name, "test_ok");
+        let bad = outcomes[1]
+            .failure
+            .as_ref()
+            .unwrap()
+            .render("suite.jtm", source);
+        assert!(bad.contains("assertion failed"), "{bad}");
+        assert!(outcomes[2].failure.is_none());
+        let args = outcomes[3]
+            .failure
+            .as_ref()
+            .unwrap()
+            .render("suite.jtm", source);
+        assert!(args.contains("a test takes no arguments"), "{args}");
+        assert!(args.contains("Remove the parameters"), "{args}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formatted_examples_run_like_the_originals() {
+        let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("jtminus-fmt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for entry in fs::read_dir(&examples).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            fs::copy(entry.path(), dir.join(&name)).unwrap();
+        }
+        for entry in fs::read_dir(&examples).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jtm") {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let formatted = jtminus_syntax::format_source(&source)
+                .unwrap_or_else(|error| panic!("{}: {}", path.display(), error.message));
+            assert_eq!(
+                jtminus_syntax::format_source(&formatted).unwrap(),
+                formatted,
+                "{}",
+                path.display()
+            );
+            let formatted_path = dir.join(format!("fmt-{}", entry.file_name().to_string_lossy()));
+            fs::write(&formatted_path, &formatted).unwrap();
+            let mut original = Session::new();
+            let mut rewritten = Session::new();
+            let left = original.eval_file(&path);
+            let right = rewritten.eval_file(&formatted_path);
+            match (&left, &right) {
+                (Ok(left_value), Ok(right_value)) => {
+                    assert_eq!(left_value, right_value, "{}", path.display());
+                    assert_eq!(original.output(), rewritten.output(), "{}", path.display());
+                }
+                (Err(left_error), Err(right_error)) => {
+                    let left_text = left_error.render("example.jtm", &source);
+                    let right_text = right_error.render("example.jtm", &formatted);
+                    assert!(left_text.contains("division by zero"), "{left_text}");
+                    assert!(right_text.contains("division by zero"), "{right_text}");
+                }
+                (left_result, right_result) => {
+                    panic!(
+                        "{} formatted differently: {:?} vs {:?}",
+                        path.display(),
+                        left_result.as_ref().map(|_| "ok"),
+                        right_result.as_ref().map(|_| "ok")
+                    );
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

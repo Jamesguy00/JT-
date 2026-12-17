@@ -1,13 +1,15 @@
-//! `jtminus` runs or type-checks a `.jtm` file, or starts a REPL when given no arguments.
+//! `jtminus` runs, type-checks, tests, or formats a `.jtm` file, or starts a REPL.
 
 #![forbid(unsafe_code)]
 
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use jtminus_eval::{Output, Session, Value};
+use jtminus_syntax::{format_source, render, Diagnostic};
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -15,6 +17,8 @@ fn main() -> ExitCode {
         None => repl(),
         Some("run") => file_command(args.next(), args.next(), true),
         Some("check") => file_command(args.next(), args.next(), false),
+        Some("test") => test_command(args.next(), args.next()),
+        Some("fmt") => fmt_command(args.next(), args.next()),
         Some("--help") | Some("-h") => {
             usage();
             ExitCode::SUCCESS
@@ -45,6 +49,97 @@ fn file_command(path: Option<String>, extra: Option<String>, execute: bool) -> E
 fn usage() {
     eprintln!("usage: jtminus run <file.jtm>");
     eprintln!("       jtminus check <file.jtm>");
+    eprintln!("       jtminus test <file.jtm>");
+    eprintln!("       jtminus fmt <file.jtm>");
+}
+
+fn test_command(path: Option<String>, extra: Option<String>) -> ExitCode {
+    let Some(path) = path else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let source = match fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("error: could not read {path}: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut session = Session::with_output(Output::Inherit);
+    match session.run_tests(Path::new(&path)) {
+        Err(error) => {
+            eprint!("{}", error.render(&path, &source));
+            ExitCode::from(1)
+        }
+        Ok(outcomes) if outcomes.is_empty() => {
+            println!("0 tests");
+            ExitCode::SUCCESS
+        }
+        Ok(outcomes) => {
+            let mut failed = 0usize;
+            for outcome in &outcomes {
+                match &outcome.failure {
+                    None => println!("ok {}", outcome.name),
+                    Some(error) => {
+                        failed += 1;
+                        println!("fail {}", outcome.name);
+                        eprint!("{}", error.render(&path, &source));
+                    }
+                }
+            }
+            let passed = outcomes.len() - failed;
+            println!("{passed} passed, {failed} failed");
+            if failed == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
+fn fmt_command(path: Option<String>, extra: Option<String>) -> ExitCode {
+    let Some(path) = path else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let source = match fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) => {
+            eprintln!("error: could not read {path}: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    match format_source(&source) {
+        Ok(formatted) => {
+            if formatted != source {
+                if let Err(error) = fs::write(&path, formatted) {
+                    eprintln!("error: could not write {path}: {error}");
+                    return ExitCode::from(1);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprint!(
+                "{}",
+                render(
+                    &path,
+                    &source,
+                    &[Diagnostic::error(error.span, error.message)]
+                )
+            );
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn check_file(path: &str) -> ExitCode {
