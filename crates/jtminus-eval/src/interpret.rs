@@ -10,6 +10,8 @@ use jtminus_resolve::{
 };
 use jtminus_syntax::{BinaryOp, Span, UnaryOp};
 
+use std::path::{Path, PathBuf};
+
 use crate::{ExecEnv, RuntimeError, RuntimeErrorKind, Value};
 
 /// The walker recurses on the native stack, so this stays small enough to
@@ -50,6 +52,7 @@ impl Backend for TreeWalk {
             top: &chunk.top,
             globals: &mut session.globals,
             output: &mut session.output,
+            base: &session.base_dir,
             frames: Vec::new(),
         };
         match vm.run(&chunk.body, chunk.tail) {
@@ -95,6 +98,7 @@ struct Vm<'a> {
     top: &'a Hir,
     globals: &'a mut Vec<Value>,
     output: &'a mut Output,
+    base: &'a Path,
     frames: Vec<Vec<Value>>,
 }
 
@@ -752,6 +756,49 @@ impl Vm<'_> {
                 }
                 None => Err(type_error(span, "assert needs a condition").into()),
             },
+            Builtin::Read => self.read_file(values.first(), span, false),
+            Builtin::Lines => self.read_file(values.first(), span, true),
+            Builtin::Write => self.write_file(values.first(), values.get(1), span),
+        }
+    }
+
+    fn read_file(&self, path: Option<&Value>, span: Span, as_lines: bool) -> Result<Value, Early> {
+        let Value::Str(path) = path.unwrap_or(&Value::Unit) else {
+            return Err(type_error(span, "read and lines need a string path").into());
+        };
+        let path = resolve_path(self.base, path);
+        match std::fs::read_to_string(&path) {
+            Ok(text) if as_lines => {
+                if text.is_empty() {
+                    return Ok(ok_result(Value::Array(Vec::new())));
+                }
+                let mut rows: Vec<Value> = text
+                    .split('\n')
+                    .map(|line| Value::Str(line.to_string()))
+                    .collect();
+                if text.ends_with('\n') {
+                    rows.pop();
+                }
+                Ok(ok_result(Value::Array(rows)))
+            }
+            Ok(text) => Ok(ok_result(Value::Str(text))),
+            Err(error) => Ok(err_result(Value::Str(error.to_string()))),
+        }
+    }
+
+    fn write_file(
+        &self,
+        path: Option<&Value>,
+        text: Option<&Value>,
+        span: Span,
+    ) -> Result<Value, Early> {
+        let (Some(Value::Str(path)), Some(Value::Str(text))) = (path, text) else {
+            return Err(type_error(span, "write needs a path and a string").into());
+        };
+        let path = resolve_path(self.base, path);
+        match std::fs::write(path, text) {
+            Ok(()) => Ok(ok_result(Value::Unit)),
+            Err(error) => Ok(err_result(Value::Str(error.to_string()))),
         }
     }
 
@@ -1205,6 +1252,31 @@ fn same_type(left: &Value, right: &Value) -> bool {
 
 fn involves_float(left: &Value, right: &Value) -> bool {
     matches!(left, Value::Float(_)) || matches!(right, Value::Float(_))
+}
+
+fn resolve_path(base: &Path, path: &str) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+fn ok_result(value: Value) -> Value {
+    Value::Enum {
+        name: "Result".to_string(),
+        variant: "Ok".to_string(),
+        fields: vec![value],
+    }
+}
+
+fn err_result(value: Value) -> Value {
+    Value::Enum {
+        name: "Result".to_string(),
+        variant: "Err".to_string(),
+        fields: vec![value],
+    }
 }
 
 fn float_to_int(number: f64, span: Span) -> Result<i64, Early> {

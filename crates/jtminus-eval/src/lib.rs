@@ -193,6 +193,8 @@ pub struct ExecEnv {
     pub functions: Vec<ResolvedFunction>,
     pub closures: Vec<ClosureData>,
     pub output: Output,
+    /// Directory relative `read`, `write`, and `lines` paths start from.
+    pub base_dir: PathBuf,
 }
 
 /// Bindings and function bodies that survive from one chunk to the next.
@@ -234,6 +236,7 @@ impl Session {
                 functions: Vec::new(),
                 closures: Vec::new(),
                 output,
+                base_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             },
         }
     }
@@ -331,6 +334,7 @@ impl Session {
         let chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
         // A chunk that fails type checking is not executed.
         jtminus_resolve::typecheck(&chunk).map_err(EvalError::Diagnostics)?;
+        self.env.base_dir = dir.to_path_buf();
         self.execute(&chunk)
     }
 
@@ -716,6 +720,38 @@ mod tests {
         let error = session.eval_file(&dir.join("a.jtm")).unwrap_err();
         let rendered = error.render("a.jtm", "import \"b.jtm\";\n");
         assert!(rendered.contains("import cycle"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_round_trip_and_report_a_missing_path() {
+        let dir = std::env::temp_dir().join(format!("jtminus-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.txt");
+        let path_lit = path.display().to_string().replace('\\', "\\\\");
+        let (value, output) = run(&format!(
+            "let path = \"{path_lit}\";
+             match write(path, \"a\\nb\\n\") {{
+               Ok(_) => print(\"saved\"),
+               Err(reason) => print(reason),
+             }}
+             match read(path) {{
+               Ok(text) => print(text),
+               Err(reason) => print(reason),
+             }}
+             match lines(path) {{
+               Ok(rows) => print(len(rows)),
+               Err(reason) => print(reason),
+             }}
+             match read(path + \".missing\") {{
+               Ok(text) => text,
+               Err(reason) => reason,
+             }}"
+        ))
+        .unwrap();
+        assert!(matches!(value, Value::Str(reason) if !reason.is_empty()));
+        assert_eq!(output, "saved\na\nb\n\n2\n");
         let _ = fs::remove_dir_all(&dir);
     }
 

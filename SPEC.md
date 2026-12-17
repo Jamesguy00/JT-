@@ -127,6 +127,11 @@ These names exist before any program runs. They are not values.
 | `str(value)` | The display text of any value. |
 | `int(value)` | An int from an int, a float truncated toward zero, or a decimal string. A string that is not an integer is `invalid integer`. A float outside the int range is `integer overflow`. |
 | `assert(condition)` | Returns `unit` when `condition` is true. A false condition is `assertion failed`. |
+| `read(path)` | `Result<str, str>`. `Ok` is the file text. `Err` is why the file could not be read. |
+| `lines(path)` | `Result<[str], str>`. `Ok` is the lines of the file. A final empty line after a trailing newline is omitted. An empty file is `[]`. |
+| `write(path, text)` | `Result<unit, str>`. `Ok` means the file was written. `Err` is why it could not be written. |
+
+A relative path is resolved from the file that is running. In the REPL it is resolved from the current directory. An absolute path is used as written.
 
 ## Functions
 

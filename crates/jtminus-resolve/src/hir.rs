@@ -49,6 +49,9 @@ pub enum Builtin {
     Str,
     Int,
     Assert,
+    Read,
+    Write,
+    Lines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

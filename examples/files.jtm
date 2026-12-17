@@ -1,0 +1,8 @@
+match lines("math.jtm") {
+  Ok(rows) => print(len(rows)),
+  Err(reason) => print(reason),
+}
+match read("missing.jtm") {
+  Ok(_) => print("present"),
+  Err(_) => print("missing"),
+}

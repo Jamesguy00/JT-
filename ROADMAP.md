@@ -13,12 +13,13 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 
 That is a typed interpreter for small programs. It is the foundation, not the finished language.
 
+- [x] Files. `read`, `write`, and `lines` return `Result`. A missing file is `Err`, which a program can `match`. `examples/files.jtm` reads `examples/math.jtm`.
+
 ## Still to build
 
 Work proceeds in this order. Each item should land with tests, an example, and an update to `SPEC.md`.
 
-1. **Files.** `read`, `write`, and line iteration, returning `Result` so a missing file is a value the program can `match`. Paths are explicit. Failures stay in the program instead of ending the process, except for `assert`.
-2. **Strings and collections.** `split`, `join`, `contains`, `trim`, and a `map` type with lookup, insert, and key iteration. Arrays stay the sequence type; `push` keeps returning a new array.
+1. **Strings and collections.** `split`, `join`, `contains`, `trim`, and a `map` type with lookup, insert, and key iteration. Arrays stay the sequence type; `push` keeps returning a new array.
 3. **Tooling.** `jtminus check` type-checks a file and does not run it. `jtminus test` runs `test` functions and reports failures. `jtminus fmt` formats a file. The REPL keeps working across all three.
 4. **A matching faster runtime.** A bytecode VM must agree with the tree walk on every example and test, including the 64-frame limit. Differential tests are part of this step.
 5. **Editor support, then larger programs.** A small language server after `check` exists. A substantial program written in JT-, using files, maps, and tests, is the proof that the toolbox is enough. Self-hosting the implementation follows that program.
@@ -115,7 +116,7 @@ These are the present gaps. The build order is in "Still to build".
 
 - A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
 - Closures do not take their own type parameters.
-- There is no file I/O, no map type, and no string operations beyond index, slice, interpolation, `+`, `len`, and `str`.
+- There is no map type, and no string operations beyond index, slice, interpolation, `+`, `len`, `str`, `read`, and `lines`.
 - The only backend is the tree-walk interpreter.
 - There is no formatter, check-only mode, test runner, or language server.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.

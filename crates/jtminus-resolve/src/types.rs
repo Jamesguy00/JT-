@@ -1488,7 +1488,29 @@ impl<'a> Cx<'a> {
                 self.unify(ty, self.bool_ty, span);
                 self.unit
             }
+            Builtin::Read => {
+                self.expect_str_arg(args.first().copied(), span);
+                self.result_ty(self.str_ty, self.str_ty)
+            }
+            Builtin::Write => {
+                self.expect_str_arg(args.first().copied(), span);
+                self.expect_str_arg(args.get(1).copied(), span);
+                self.result_ty(self.unit, self.str_ty)
+            }
+            Builtin::Lines => {
+                self.expect_str_arg(args.first().copied(), span);
+                let rows = self.array_ty(self.str_ty);
+                self.result_ty(rows, self.str_ty)
+            }
         }
+    }
+
+    fn expect_str_arg(&mut self, arg: Option<ExprId>, span: Span) {
+        let Some(arg) = arg else {
+            return;
+        };
+        let ty = self.eval_expr(arg, Some(self.str_ty));
+        self.unify(ty, self.str_ty, span);
     }
 
     fn numeric_unary(&mut self, arg: u32, span: Span) -> u32 {

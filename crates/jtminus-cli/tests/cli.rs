@@ -47,6 +47,14 @@ fn runs_arithmetic_and_fibonacci() {
 }
 
 #[test]
+fn runs_files() {
+    let files = jtminus(&["run", example("files.jtm").to_str().unwrap()], None);
+    assert!(files.status.success(), "{}", text(&files.stderr));
+    assert_eq!(text(&files.stdout), "1\nmissing\n");
+    assert!(text(&files.stderr).is_empty());
+}
+
+#[test]
 fn runs_sieve() {
     let sieve = jtminus(&["run", example("sieve.jtm").to_str().unwrap()], None);
     assert!(sieve.status.success(), "{}", text(&sieve.stderr));
