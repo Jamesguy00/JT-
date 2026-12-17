@@ -19,16 +19,16 @@ The tree-walk interpreter in this repository is the start of that language. `SPE
 - `import "file.jtm";`, loaded once, with cycles rejected.
 - Built-ins: `print`, `len`, `abs`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `map`, `insert`, `get`, and `keys`. File failures are `Result` values. `Map<K, V>` keeps keys in insertion order.
 - `jtminus run file.jtm`, `jtminus check`, `jtminus test`, and `jtminus fmt`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure.
+- A bytecode VM runs programs. It agrees with the tree-walk interpreter, including the 64-frame call limit.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 
 ## Still to build
 
 These are the gaps between the interpreter and the language above. The order is the build order.
 
-1. **A faster runtime** that matches the tree walk on every example and test, including the 64-frame limit.
-2. **Editor support, then a larger program.** A language server, then a substantial JT- program that uses files, maps, and tests. Self-hosting follows that program.
+1. **Editor support, then a larger program.** A language server, then a substantial JT- program that uses files, maps, and tests. Self-hosting follows that program.
 
-The next piece of work is the bytecode VM. It has to agree with the tree-walk interpreter.
+The next piece of work is a small language server, then a larger program written in JT-.
 
 ## A first program
 

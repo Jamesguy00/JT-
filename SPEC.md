@@ -158,7 +158,7 @@ A chunk that fails to parse, resolve, type-check, or run does not keep the bindi
 
 ## Programs and the REPL
 
-`jtminus run file.jtm` executes one chunk. The final value is not printed. `print` writes the display form and a newline. `jtminus check file.jtm` type-checks that file and the files it imports, and does not run them. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
+`jtminus run file.jtm` compiles the chunk to bytecode and executes it. The final value is not printed. The bytecode runner agrees with the tree-walk interpreter, including a call stack of 64 frames. `print` writes the display form and a newline. `jtminus check file.jtm` type-checks that file and the files it imports, and does not run them. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
 
 `jtminus test file.jtm` runs the file, then calls each function whose name starts with `test_` and that takes no parameters. A function such as `fn test_add(n: int)` is reported as `a test takes no arguments` and is not called. `assert` is the usual check. One failure does not skip the remaining tests. The command prints `ok name` or `fail name`, then `N passed, M failed`. It exits with status 1 when any test fails or the file itself fails to type-check. A file with no `test_` functions prints `0 tests` and exits with status 0. Functions named `test_` in an imported file are not part of this run. The file's top level runs as setup, so a test file should not print there.
 

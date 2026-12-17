@@ -15,8 +15,10 @@ use jtminus_resolve::{
 };
 use jtminus_syntax::{parse, render, Diagnostic, Span};
 
+mod bytecode;
 mod interpret;
 
+pub use bytecode::Bytecode;
 pub use interpret::{Backend, Output, TreeWalk};
 
 /// A runtime value.
@@ -51,7 +53,7 @@ pub enum Value {
 }
 
 impl Value {
-    fn type_name(&self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Value::Int(_) => "int",
             Value::Float(_) => "float",
@@ -227,6 +229,9 @@ pub struct Session {
     enums: Vec<EnumDef>,
     loading: Vec<PathBuf>,
     loaded: HashSet<PathBuf>,
+    /// When set, chunks run on the bytecode VM. Tests can turn it off to
+    /// compare with the tree walk.
+    vm: bool,
 }
 
 impl Default for Session {
@@ -238,6 +243,14 @@ impl Default for Session {
 impl Session {
     pub fn new() -> Self {
         Self::with_output(Output::Capture(Vec::new()))
+    }
+
+    /// Tree-walk session used to check the bytecode VM.
+    #[cfg(test)]
+    pub(crate) fn with_tree() -> Self {
+        let mut session = Self::new();
+        session.vm = false;
+        session
     }
 
     pub fn with_output(output: Output) -> Self {
@@ -252,6 +265,7 @@ impl Session {
             enums: Vec::new(),
             loading: Vec::new(),
             loaded: HashSet::new(),
+            vm: true,
             env: ExecEnv {
                 globals: Vec::new(),
                 functions: Vec::new(),
@@ -346,10 +360,12 @@ impl Session {
                 format!("`{name}` takes no arguments"),
             )]));
         }
-        let mut backend = TreeWalk;
-        backend
-            .call_function(index as usize, &mut self.env, &self.structs, &self.enums)
-            .map_err(EvalError::Runtime)
+        let result = if self.vm {
+            Bytecode::call_function(index as usize, &mut self.env, &self.structs, &self.enums)
+        } else {
+            TreeWalk.call_function(index as usize, &mut self.env, &self.structs, &self.enums)
+        };
+        result.map_err(EvalError::Runtime)
     }
 
     fn load_file(&mut self, path: &Path, execute: bool) -> Result<Value, EvalError> {
@@ -473,8 +489,11 @@ impl Session {
         self.env
             .globals
             .resize(chunk.global_count as usize, Value::Unit);
-        let mut backend = TreeWalk;
-        let result = backend.execute(chunk, &mut self.env);
+        let result = if self.vm {
+            Bytecode.execute(chunk, &mut self.env)
+        } else {
+            TreeWalk.execute(chunk, &mut self.env)
+        };
         if result.is_err() {
             self.names = saved_names;
             self.env.functions.truncate(saved_functions);
@@ -1096,5 +1115,71 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bytecode_matches_the_tree_walk() {
+        let snippets = [
+            "1 + 2 * 3",
+            "false && true",
+            "true || false",
+            "fn flag(n: int) -> bool { print(n); n != 0 } flag(0) && flag(1)",
+            "fn flag(n: int) -> bool { print(n); n != 0 } flag(1) || flag(0)",
+            "let a = [1, 2, 3]; a[0] = 9; a[1] = a[0]; print(a);",
+            "let s = 0; for i in 0..4 { if i == 2 { continue; } s = s + i; } s",
+            "let n = 0; while n < 3 { n = n + 1; } n",
+            "fn down(n: int) -> int { if n == 0 { 0 } else { down(n - 1) } } down(63)",
+            "fn down(n: int) -> int { if n == 0 { 0 } else { down(n - 1) } } down(64)",
+            "fn add(a: int, b: int) -> int { a + b } let f = fn(x: int) -> int { add(x, 1) }; f(41)",
+            "1 / 0",
+            "assert(false);",
+        ];
+        for source in snippets {
+            agree(source);
+        }
+        let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for entry in fs::read_dir(&examples).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jtm") {
+                continue;
+            }
+            let mut tree = Session::with_tree();
+            let mut vm = Session::new();
+            let left = tree.eval_file(&path);
+            let right = vm.eval_file(&path);
+            let source = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                report(&left, &source),
+                report(&right, &source),
+                "{}",
+                path.display()
+            );
+            assert_eq!(tree.output(), vm.output(), "{}", path.display());
+        }
+    }
+
+    fn agree(source: &str) {
+        let source = source.to_string();
+        std::thread::Builder::new()
+            .name("jtminus-diff".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let mut tree = Session::with_tree();
+                let mut vm = Session::new();
+                let left = tree.eval(&source);
+                let right = vm.eval(&source);
+                assert_eq!(report(&left, &source), report(&right, &source), "{source}");
+                assert_eq!(tree.output(), vm.output(), "{source}");
+            })
+            .expect("spawn")
+            .join()
+            .expect("diff thread");
+    }
+
+    fn report(result: &Result<Value, EvalError>, source: &str) -> String {
+        match result {
+            Ok(value) => format!("{value:?}"),
+            Err(error) => error.render("diff.jtm", source),
+        }
     }
 }
