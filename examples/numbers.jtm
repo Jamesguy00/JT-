@@ -1,0 +1,6 @@
+print(floor(1.9));
+print(ceil(1.1));
+print(round(-1.5));
+print(sqrt(9));
+print(pow(2, 10));
+print(sin(0.0));

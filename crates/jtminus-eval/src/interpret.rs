@@ -799,6 +799,17 @@ impl Vm<'_> {
                 Ok(Value::Int(len))
             }
             Builtin::Abs => self.abs_value(values.first(), span),
+            Builtin::Floor
+            | Builtin::Ceil
+            | Builtin::Round
+            | Builtin::Sqrt
+            | Builtin::Pow
+            | Builtin::Sin
+            | Builtin::Cos
+            | Builtin::Log
+            | Builtin::Exp
+            | Builtin::Pi
+            | Builtin::E => crate::float_math(which, &values, span).map_err(Early::from),
             Builtin::Min => self.extreme(values, span, true),
             Builtin::Max => self.extreme(values, span, false),
             Builtin::Push => match (values.first(), values.get(1)) {

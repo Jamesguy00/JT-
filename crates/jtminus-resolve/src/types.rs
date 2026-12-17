@@ -1759,6 +1759,27 @@ impl<'a> Cx<'a> {
                 let ty = self.eval_expr(arg, None);
                 self.numeric_unary(ty, span)
             }
+            Builtin::Floor | Builtin::Ceil | Builtin::Round => {
+                let result = self.int;
+                self.number_call(args, span, result)
+            }
+            Builtin::Sqrt | Builtin::Sin | Builtin::Cos | Builtin::Log | Builtin::Exp => {
+                let result = self.float;
+                self.number_call(args, span, result)
+            }
+            Builtin::Pow => {
+                if args.len() != 2 {
+                    return self.error;
+                }
+                let left = self.eval_expr(args[0], None);
+                let right = self.eval_expr(args[1], None);
+                if self.expect_number(left, span) && self.expect_number(right, span) {
+                    self.float
+                } else {
+                    self.error
+                }
+            }
+            Builtin::Pi | Builtin::E => self.float,
             Builtin::Min | Builtin::Max => {
                 if args.len() != 2 {
                     return self.error;
@@ -1931,6 +1952,37 @@ impl<'a> Cx<'a> {
         };
         let ty = self.eval_expr(arg, Some(self.str_ty));
         self.unify(ty, self.str_ty, span);
+    }
+
+    fn number_call(&mut self, args: &[ExprId], span: Span, result: u32) -> u32 {
+        let Some(arg) = args.first().copied() else {
+            return self.error;
+        };
+        let ty = self.eval_expr(arg, None);
+        if self.expect_number(ty, span) {
+            result
+        } else {
+            self.error
+        }
+    }
+
+    fn expect_number(&mut self, arg: u32, span: Span) -> bool {
+        if self.is_error(arg) {
+            return false;
+        }
+        match self.node(arg) {
+            Node::Int | Node::Float | Node::Num => true,
+            Node::Unbound => {
+                self.make_num(arg);
+                true
+            }
+            Node::Error => false,
+            _ => {
+                let name = self.render(arg);
+                self.error(span, format!("type error: expected a number, found {name}"));
+                false
+            }
+        }
     }
 
     fn numeric_unary(&mut self, arg: u32, span: Span) -> u32 {

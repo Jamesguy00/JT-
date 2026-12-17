@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use jtminus_resolve::{
-    builtin_seed, resolve, EnumDef, ExprId, Extern, ExternFunction, Hir, ResolveSeed,
+    builtin_seed, resolve, Builtin, EnumDef, ExprId, Extern, ExternFunction, Hir, ResolveSeed,
     ResolvedChunk, ResolvedFunction, StructDef,
 };
 use jtminus_syntax::{parse, render, Diagnostic, Span};
@@ -188,6 +188,93 @@ pub enum RuntimeErrorKind {
     CallStackOverflow,
     AssertionFailed,
     InvalidInteger,
+}
+
+pub(crate) fn float_math(
+    which: Builtin,
+    args: &[Value],
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    if matches!(which, Builtin::Pi) {
+        return Ok(Value::Float(std::f64::consts::PI.to_bits()));
+    }
+    if matches!(which, Builtin::E) {
+        return Ok(Value::Float(std::f64::consts::E.to_bits()));
+    }
+    let number = |value: Option<&Value>, name: &str| -> Result<f64, RuntimeError> {
+        match value.and_then(as_number) {
+            Some(number) => Ok(number),
+            None => Err(number_error(span, format!("{name} needs a number"))),
+        }
+    };
+    let finite = |number: f64| -> Result<Value, RuntimeError> {
+        if number.is_finite() {
+            Ok(Value::Float(number.to_bits()))
+        } else {
+            Err(number_error(span, "float result is not finite"))
+        }
+    };
+    let rounded = |number: f64| -> Result<Value, RuntimeError> {
+        if !number.is_finite() || number < i64::MIN as f64 || number >= 9223372036854775808.0 {
+            return Err(RuntimeError {
+                span,
+                kind: RuntimeErrorKind::Overflow,
+            });
+        }
+        Ok(Value::Int(number as i64))
+    };
+    match which {
+        Builtin::Floor => {
+            let number = number(args.first(), "floor")?;
+            rounded(number.floor())
+        }
+        Builtin::Ceil => {
+            let number = number(args.first(), "ceil")?;
+            rounded(number.ceil())
+        }
+        Builtin::Round => {
+            let number = number(args.first(), "round")?;
+            rounded(number.round())
+        }
+        Builtin::Sqrt => {
+            let number = number(args.first(), "sqrt")?;
+            if number < 0.0 {
+                return Err(number_error(span, "square root of a negative number"));
+            }
+            finite(number.sqrt())
+        }
+        Builtin::Sin => finite(number(args.first(), "sin")?.sin()),
+        Builtin::Cos => finite(number(args.first(), "cos")?.cos()),
+        Builtin::Log => {
+            let number = number(args.first(), "log")?;
+            if number <= 0.0 {
+                return Err(number_error(span, "logarithm of a non-positive number"));
+            }
+            finite(number.ln())
+        }
+        Builtin::Exp => finite(number(args.first(), "exp")?.exp()),
+        Builtin::Pow => {
+            let base = number(args.first(), "pow")?;
+            let exp = number(args.get(1), "pow")?;
+            finite(base.powf(exp))
+        }
+        _ => Err(number_error(span, "not a float function")),
+    }
+}
+
+fn as_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Float(bits) => Some(f64::from_bits(*bits)),
+        Value::Int(number) => Some(*number as f64),
+        _ => None,
+    }
+}
+
+fn number_error(span: Span, detail: impl Into<String>) -> RuntimeError {
+    RuntimeError {
+        span,
+        kind: RuntimeErrorKind::TypeError(detail.into()),
+    }
 }
 
 impl RuntimeError {
@@ -1083,6 +1170,47 @@ mod tests {
             value("fn first(items: [int]) -> Option<int> { if items == [] { None } else { Some(items[0]) } } match first([4]) { Some(n) => n, None => 0, }"),
             Value::Int(4)
         );
+    }
+
+    #[test]
+    fn float_functions_round_and_reject_bad_results() {
+        assert_eq!(value("floor(1.9)"), Value::Int(1));
+        assert_eq!(value("ceil(1.1)"), Value::Int(2));
+        assert_eq!(value("round(1.5)"), Value::Int(2));
+        assert_eq!(value("round(-1.5)"), Value::Int(-2));
+        assert_eq!(value("floor(4)"), Value::Int(4));
+        assert_eq!(value("sqrt(9)"), float(3.0));
+        assert_eq!(value("pow(2, 10)"), float(1024.0));
+        assert_eq!(value("sin(0)"), float(0.0));
+        match value("pi()") {
+            Value::Float(bits) => {
+                assert!((f64::from_bits(bits) - std::f64::consts::PI).abs() < 1e-15);
+            }
+            other => panic!("pi was {other}"),
+        }
+        match value("log(e())") {
+            Value::Float(bits) => assert!((f64::from_bits(bits) - 1.0).abs() < 1e-12),
+            other => panic!("log(e()) was {other}"),
+        }
+        agree("floor(1.9) + ceil(1.1) + round(-1.5)");
+        agree("sqrt(9) + pow(2, 3) + sin(0.0) + cos(0.0) + exp(0.0)");
+        agree("log(e())");
+        let negative = run("sqrt(-1)").unwrap_err();
+        assert!(negative
+            .render("test.jtm", "sqrt(-1)")
+            .contains("square root of a negative number"));
+        let log = run("log(0)").unwrap_err();
+        assert!(log
+            .render("test.jtm", "log(0)")
+            .contains("logarithm of a non-positive number"));
+        let huge = run("floor(100000000000000000000.0)").unwrap_err();
+        assert!(huge
+            .render("test.jtm", "floor(100000000000000000000.0)")
+            .contains("integer overflow"));
+        let text = run("floor(\"a\")").unwrap_err();
+        assert!(text
+            .render("test.jtm", "floor(\"a\")")
+            .contains("expected a number"));
     }
 
     #[test]

@@ -34,7 +34,7 @@ type = "fn" "(" [type {"," type}] ")" "->" type
 
 `print` accepts one value of any type and returns `unit`.
 
-Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a float. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type. They accept `int`, `float`, `bool`, `str`, `unit`, arrays, structs, enums, `Option`, and `Result`. `&&` and `||` require `bool`. `+` also concatenates two strings. `<`, `<=`, `>`, and `>=` also compare two strings by Unicode scalar value, so `"a" < "b"` and `"app" < "apple"`.
+There is one integer type and one float type. Integer and float mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a float. A float result that is not finite is a runtime error. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type. They accept `int`, `float`, `bool`, `str`, `unit`, arrays, structs, enums, `Option`, and `Result`. `&&` and `||` require `bool`. `+` also concatenates two strings. `<`, `<=`, `>`, and `>=` also compare two strings by Unicode scalar value, so `"a" < "b"` and `"app" < "apple"`.
 
 An `if` with `else` has the type of both branches, which must match. An `if` without `else` has type `unit`, and its then-branch must have type `unit`. A block's type is its trailing expression, or `unit`. `while` requires a `bool` condition. `for` accepts an array (the binding is the element), a string (the binding is `str`), a range (the binding is `int`), or a map (the binding is the key, in insertion order).
 
@@ -122,6 +122,11 @@ These names exist before any program runs. They are not values.
 | `print(value)` | Writes `value` and a newline. Returns `unit`. |
 | `len(value)` | Length of an array, or the number of characters in a string. |
 | `abs(number)` | Absolute value. The result has the same numeric type. |
+| `floor(number)`, `ceil(number)`, `round(number)` | An `int`. `round` uses half away from zero. An int input is unchanged. A result outside the int range is `integer overflow`. |
+| `sqrt(number)` | A `float`. A negative input is `square root of a negative number`. |
+| `pow(base, exponent)` | A `float`. Both arguments are numbers. |
+| `sin(number)`, `cos(number)`, `log(number)`, `exp(number)` | A `float`. `log` is the natural logarithm and rejects a non-positive input. |
+| `pi()`, `e()` | The constants, as `float`. |
 | `min(a, b)`, `max(a, b)` | The smaller or larger number. An int paired with a float promotes to float. |
 | `push(array, value)` | A new array with `value` appended. |
 | `str(value)` | The display text of any value. |

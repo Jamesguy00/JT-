@@ -35,7 +35,7 @@ Work proceeds in this order. Each item should land with tests and an update to `
 
 - The pipeline is parse, resolve names, type-check, then execute. `TypeChecker` is the type-checking seam. `Backend` is the execution seam: the tree-walk interpreter is the reference, and the bytecode VM matches it.
 - Names are resolved to slots before types are checked. Inference is local and monomorphic: unannotated `let` bindings and parameters take their type from the expressions that use them. `print` and `str` accept any type.
-- Values are copied, including captures. The type checker does not track borrows or lifetimes. Methods and named functions are not values; a closure wraps a named function when it must be passed.
+- Values are copied, including captures. The type checker does not track borrows or lifetimes. A named function and a bound method are values. A built-in is not.
 - Diagnostics carry a byte span, a source line with carets, and a `help:` sentence. Runtime failures stay structured (`division by zero`, overflow, index bounds, call-stack overflow, `assertion failed`, `invalid integer`) and use the same renderer.
 - Existing tests stay. A program that used to fail at run time with a type error fails at type-check time instead, and the test must still require that message and a span.
 - Integer ranges `start..end` exist so `for` has a useful iterator. They are exclusive at the end. Arrays and strings are also iterable.
@@ -121,10 +121,8 @@ A closure is a value of function type. It copies every outer binding it reads. `
 
 These are the present gaps. The build order is in "Still to build".
 
-- A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
-- Closures do not take their own type parameters.
-- A map is a value built with `map` and `insert`. It is not a literal, and `for` walks `keys(map)` rather than the map itself.
-- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` publishes diagnostics and hover text. Completion and go to definition are still to build. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
+- There is no trait, iterator protocol, module visibility, or custom error type yet. `?` only unwraps `Option` and `Result`.
+- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` completes names and jumps to definitions in the same file. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
 - A struct field is resolved from the value's known shape. Annotate a `let` when the value comes back from `Result`, as `examples/tiny.jtm` does with `let step: Step`.
 - The JT- compiler and virtual machine are the Rust crates. `examples/tiny.jtm` is a separate interpreter that those crates run.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.
