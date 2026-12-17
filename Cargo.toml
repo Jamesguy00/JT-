@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/jtplus-syntax",
-    "crates/jtplus-resolve",
-    "crates/jtplus-eval",
-    "crates/jtplus-cli",
+    "crates/jtminus-syntax",
+    "crates/jtminus-resolve",
+    "crates/jtminus-eval",
+    "crates/jtminus-cli",
 ]
 
 [workspace.package]

@@ -1,4 +1,4 @@
-//! Lexical scopes and name resolution for JT+.
+//! Lexical scopes and name resolution for JT-.
 //!
 //! This crate does not type-check. It replaces names with symbol ids so a
 //! static type checker can be added on [`ResolvedChunk`] without rebuilding
@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use jtplus_syntax::{Ast, Diagnostic, Span};
+use jtminus_syntax::{Ast, Diagnostic, Span};
 
 mod hir;
 
@@ -210,11 +210,11 @@ impl<'a> Resolver<'a> {
         (body, tail)
     }
 
-    fn resolve_stmt(&mut self, id: jtplus_syntax::StmtId) -> StmtId {
+    fn resolve_stmt(&mut self, id: jtminus_syntax::StmtId) -> StmtId {
         let stmt = self.ast.stmt(id).clone();
         let span = stmt.span;
         let kind = match stmt.kind {
-            jtplus_syntax::StmtKind::Let {
+            jtminus_syntax::StmtKind::Let {
                 name,
                 name_span,
                 init,
@@ -223,7 +223,7 @@ impl<'a> Resolver<'a> {
                 let place = self.bind_new(&name, name_span);
                 StmtKind::Let { place, init }
             }
-            jtplus_syntax::StmtKind::Assign {
+            jtminus_syntax::StmtKind::Assign {
                 name,
                 name_span,
                 value,
@@ -232,11 +232,11 @@ impl<'a> Resolver<'a> {
                 let place = self.resolve_assign(&name, name_span);
                 StmtKind::Assign { place, value }
             }
-            jtplus_syntax::StmtKind::While { cond, body } => StmtKind::While {
+            jtminus_syntax::StmtKind::While { cond, body } => StmtKind::While {
                 cond: self.resolve_expr(cond),
                 body: self.resolve_expr(body),
             },
-            jtplus_syntax::StmtKind::Return { value } => {
+            jtminus_syntax::StmtKind::Return { value } => {
                 if !self.in_function {
                     self.error(span, "return outside of a function");
                 }
@@ -244,31 +244,31 @@ impl<'a> Resolver<'a> {
                     value: self.resolve_expr(value),
                 }
             }
-            jtplus_syntax::StmtKind::Expr(expr) => StmtKind::Expr(self.resolve_expr(expr)),
+            jtminus_syntax::StmtKind::Expr(expr) => StmtKind::Expr(self.resolve_expr(expr)),
         };
         self.push_stmt(kind, span)
     }
 
-    fn resolve_expr(&mut self, id: jtplus_syntax::ExprId) -> ExprId {
+    fn resolve_expr(&mut self, id: jtminus_syntax::ExprId) -> ExprId {
         let expr = self.ast.expr(id).clone();
         let span = expr.span;
         let kind = match expr.kind {
-            jtplus_syntax::ExprKind::Int(value) => ExprKind::Int(value),
-            jtplus_syntax::ExprKind::Bool(value) => ExprKind::Bool(value),
-            jtplus_syntax::ExprKind::Str(value) => ExprKind::Str(value),
-            jtplus_syntax::ExprKind::Ident(name) => {
+            jtminus_syntax::ExprKind::Int(value) => ExprKind::Int(value),
+            jtminus_syntax::ExprKind::Bool(value) => ExprKind::Bool(value),
+            jtminus_syntax::ExprKind::Str(value) => ExprKind::Str(value),
+            jtminus_syntax::ExprKind::Ident(name) => {
                 ExprKind::Place(self.resolve_value(&name, span))
             }
-            jtplus_syntax::ExprKind::Unary { op, expr } => ExprKind::Unary {
+            jtminus_syntax::ExprKind::Unary { op, expr } => ExprKind::Unary {
                 op,
                 expr: self.resolve_expr(expr),
             },
-            jtplus_syntax::ExprKind::Binary { op, lhs, rhs } => ExprKind::Binary {
+            jtminus_syntax::ExprKind::Binary { op, lhs, rhs } => ExprKind::Binary {
                 op,
                 lhs: self.resolve_expr(lhs),
                 rhs: self.resolve_expr(rhs),
             },
-            jtplus_syntax::ExprKind::Call { callee, args } => {
+            jtminus_syntax::ExprKind::Call { callee, args } => {
                 let argc = args.len();
                 let args = args.into_iter().map(|arg| self.resolve_expr(arg)).collect();
                 ExprKind::Call {
@@ -276,7 +276,7 @@ impl<'a> Resolver<'a> {
                     args,
                 }
             }
-            jtplus_syntax::ExprKind::If {
+            jtminus_syntax::ExprKind::If {
                 cond,
                 then_branch,
                 else_branch,
@@ -285,7 +285,7 @@ impl<'a> Resolver<'a> {
                 then_branch: self.resolve_expr(then_branch),
                 else_branch: else_branch.map(|expr| self.resolve_expr(expr)),
             },
-            jtplus_syntax::ExprKind::Block { stmts, tail } => {
+            jtminus_syntax::ExprKind::Block { stmts, tail } => {
                 self.push_scope();
                 let stmts = stmts
                     .into_iter()
@@ -299,9 +299,14 @@ impl<'a> Resolver<'a> {
         self.push_expr(kind, span)
     }
 
-    fn resolve_callee(&mut self, callee: jtplus_syntax::ExprId, argc: usize, span: Span) -> Callee {
+    fn resolve_callee(
+        &mut self,
+        callee: jtminus_syntax::ExprId,
+        argc: usize,
+        span: Span,
+    ) -> Callee {
         let expr = self.ast.expr(callee).clone();
-        let jtplus_syntax::ExprKind::Ident(name) = expr.kind else {
+        let jtminus_syntax::ExprKind::Ident(name) = expr.kind else {
             self.error(expr.span, "can only call functions by name");
             return Callee::Builtin;
         };
@@ -460,7 +465,7 @@ impl<'a> Resolver<'a> {
 
 #[cfg(test)]
 mod tests {
-    use jtplus_syntax::parse;
+    use jtminus_syntax::parse;
 
     use super::*;
 

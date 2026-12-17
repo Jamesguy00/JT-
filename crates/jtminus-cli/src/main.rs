@@ -1,4 +1,4 @@
-//! `jtplus` runs a `.jtp` file, or starts a REPL when given no arguments.
+//! `jtminus` runs a `.jtm` file, or starts a REPL when given no arguments.
 
 #![forbid(unsafe_code)]
 
@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use jtplus_eval::{Output, Session, Value};
+use jtminus_eval::{Output, Session, Value};
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
 }
 
 fn usage() {
-    eprintln!("usage: jtplus run <file.jtp>");
+    eprintln!("usage: jtminus run <file.jtm>");
 }
 
 fn run_file(path: &str) -> ExitCode {
@@ -111,6 +111,7 @@ fn read_entry(stdin: &io::Stdin) -> Option<String> {
 
 /// An entry is ready when braces, parentheses, and strings are closed.
 /// A `//` comment and the inside of a string do not count.
+/// A negative brace or parenthesis count ends the entry.
 fn entry_complete(source: &str) -> bool {
     let mut chars = source.chars().peekable();
     let mut braces = 0i32;
@@ -164,5 +165,8 @@ mod tests {
         assert!(entry_complete("fn f() {\n  a + b\n}\n"));
         assert!(!entry_complete("\"hi\n"));
         assert!(entry_complete("// {\n1\n"));
+        assert!(entry_complete("}\n"));
+        assert!(entry_complete(")\n"));
+        assert!(!entry_complete("(1 + 2\n"));
     }
 }

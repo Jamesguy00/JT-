@@ -1,0 +1,10 @@
+[package]
+name = "jtminus-eval"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Tree-walk interpreter for JT-"
+
+[dependencies]
+jtminus-resolve = { path = "../jtminus-resolve" }
+jtminus-syntax = { path = "../jtminus-syntax" }

@@ -1,4 +1,4 @@
-//! Tree-walk interpreter for JT+.
+//! Tree-walk interpreter for JT-.
 //!
 //! A [`Session`] keeps globals and functions between chunks, which is what
 //! the REPL needs. Each chunk is parsed, name-resolved, and then executed.
@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use jtplus_resolve::{builtin_seed, resolve, Extern, ResolveSeed, ResolvedChunk};
-use jtplus_syntax::{parse, render, Diagnostic, Span};
+use jtminus_resolve::{builtin_seed, resolve, Extern, ResolveSeed, ResolvedChunk};
+use jtminus_syntax::{parse, render, Diagnostic, Span};
 
 mod interpret;
 
@@ -97,7 +97,7 @@ impl EvalError {
 pub struct Session {
     names: HashMap<String, Extern>,
     globals: Vec<Value>,
-    functions: Vec<jtplus_resolve::ResolvedFunction>,
+    functions: Vec<jtminus_resolve::ResolvedFunction>,
     output: Output,
 }
 
@@ -281,7 +281,7 @@ mod tests {
         let source = "print(nope);";
         match run(source) {
             Err(error @ EvalError::Diagnostics(_)) => {
-                let rendered = error.render("bad.jtp", source);
+                let rendered = error.render("bad.jtm", source);
                 assert!(rendered.contains("undefined variable `nope`"));
                 assert!(rendered.contains("print(nope);"));
             }
@@ -321,18 +321,18 @@ mod tests {
     #[test]
     fn runs_the_sample_scripts() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-        let arithmetic = fs::read_to_string(root.join("arithmetic.jtp")).unwrap();
+        let arithmetic = fs::read_to_string(root.join("arithmetic.jtm")).unwrap();
         let (result, output) = run(&arithmetic).unwrap();
         assert_eq!(result, Value::Unit);
         assert_eq!(output, "42\n64\n84\n1\n");
 
-        let fibonacci = fs::read_to_string(root.join("fibonacci.jtp")).unwrap();
+        let fibonacci = fs::read_to_string(root.join("fibonacci.jtm")).unwrap();
         let (_, output) = run(&fibonacci).unwrap();
         assert_eq!(output, "55\n");
 
-        let error_source = fs::read_to_string(root.join("error.jtp")).unwrap();
+        let error_source = fs::read_to_string(root.join("error.jtm")).unwrap();
         let error = run(&error_source).unwrap_err();
-        let rendered = error.render("error.jtp", &error_source);
+        let rendered = error.render("error.jtm", &error_source);
         assert!(rendered.contains("division by zero"));
         assert!(rendered.contains("1 / 0"));
     }

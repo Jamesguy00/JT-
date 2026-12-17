@@ -3,7 +3,7 @@
 //! Identifiers are gone. Each use is a [`Place`] or a [`Callee`], and each
 //! binding is a [`Symbol`] with a stable id.
 
-use jtplus_syntax::{BinaryOp, Span, UnaryOp};
+use jtminus_syntax::{BinaryOp, Span, UnaryOp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);

@@ -1,4 +1,4 @@
-//! Lexer, arena-backed AST, parser, and diagnostics for JT+.
+//! Lexer, arena-backed AST, parser, and diagnostics for JT-.
 
 #![forbid(unsafe_code)]
 

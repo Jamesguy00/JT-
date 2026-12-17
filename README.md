@@ -1,6 +1,6 @@
-# JT+
+# JT-
 
-JT+ is a small programming language. Milestone 0.1 is a tree-walk interpreter with a lexer, a Pratt parser, name resolution, and evaluation. Source files use the `.jtp` extension.
+JT- is a small programming language. Milestone 0.1 is a tree-walk interpreter with a lexer, a Pratt parser, name resolution, and evaluation. Source files use the `.jtm` extension.
 
 Static type checking is not in this milestone. Name resolution already replaces names with symbol ids, which is the seam a type checker can use next.
 
@@ -8,14 +8,14 @@ Static type checking is not in this milestone. Name resolution already replaces 
 
 | Crate | Role |
 | --- | --- |
-| `jtplus-syntax` | Spans, lexer, arena-backed AST, parser, diagnostics |
-| `jtplus-resolve` | Lexical scopes and name resolution |
-| `jtplus-eval` | Tree-walk interpreter |
-| `jtplus-cli` | `jtplus` binary and REPL |
+| `jtminus-syntax` | Spans, lexer, arena-backed AST, parser, diagnostics |
+| `jtminus-resolve` | Lexical scopes and name resolution |
+| `jtminus-eval` | Tree-walk interpreter |
+| `jtminus-cli` | `jtminus` binary and REPL |
 
 ## Language
 
-```jtp
+```jtm
 fn fib(n) {
   if n <= 1 {
     n
@@ -32,12 +32,12 @@ Literals are 64-bit integers, `true`, `false`, and double-quoted strings (`\n`, 
 ## Commands
 
 ```bash
-cargo run -p jtplus-cli -- run examples/arithmetic.jtp
-cargo run -p jtplus-cli -- run examples/fibonacci.jtp
-cargo run -p jtplus-cli
+cargo run -p jtminus-cli -- run examples/arithmetic.jtm
+cargo run -p jtminus-cli -- run examples/fibonacci.jtm
+cargo run -p jtminus-cli
 ```
 
-With no arguments, `jtplus` starts a REPL. The prompt is `> `.
+With no arguments, `jtminus` starts a REPL. The prompt is `> `.
 
 ## Checks
 

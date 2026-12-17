@@ -3,27 +3,27 @@
 version = 4
 
 [[package]]
-name = "jtplus-cli"
+name = "jtminus-cli"
 version = "0.1.0"
 dependencies = [
- "jtplus-eval",
+ "jtminus-eval",
 ]
 
 [[package]]
-name = "jtplus-eval"
+name = "jtminus-eval"
 version = "0.1.0"
 dependencies = [
- "jtplus-resolve",
- "jtplus-syntax",
+ "jtminus-resolve",
+ "jtminus-syntax",
 ]
 
 [[package]]
-name = "jtplus-resolve"
+name = "jtminus-resolve"
 version = "0.1.0"
 dependencies = [
- "jtplus-syntax",
+ "jtminus-syntax",
 ]
 
 [[package]]
-name = "jtplus-syntax"
+name = "jtminus-syntax"
 version = "0.1.0"

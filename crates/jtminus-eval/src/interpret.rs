@@ -3,8 +3,8 @@
 //! `return` leaves the current function immediately, including when it sits
 //! inside a block that is being evaluated as a value.
 
-use jtplus_resolve::{Callee, ExprId, ExprKind, Hir, Place, ResolvedFunction, StmtId, StmtKind};
-use jtplus_syntax::{BinaryOp, Span, UnaryOp};
+use jtminus_resolve::{Callee, ExprId, ExprKind, Hir, Place, ResolvedFunction, StmtId, StmtKind};
+use jtminus_syntax::{BinaryOp, Span, UnaryOp};
 
 use crate::{RuntimeError, RuntimeErrorKind, Value};
 

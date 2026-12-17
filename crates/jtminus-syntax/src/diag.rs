@@ -72,7 +72,7 @@ mod tests {
         let source = "let x = 1;\nprint(nope);\n";
         let start = source.find("nope").unwrap() as u32;
         let rendered = render(
-            "bad.jtp",
+            "bad.jtm",
             source,
             &[Diagnostic::error(
                 Span::new(start, start + 4),
@@ -80,7 +80,7 @@ mod tests {
             )],
         );
         assert!(rendered.contains("error: undefined variable `nope`"));
-        assert!(rendered.contains("--> bad.jtp:2:7"));
+        assert!(rendered.contains("--> bad.jtm:2:7"));
         assert!(rendered.contains("^^^^"));
         assert!(rendered.contains("print(nope);"));
     }
