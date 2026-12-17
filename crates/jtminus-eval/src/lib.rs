@@ -6,10 +6,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use jtminus_resolve::{
-    builtin_seed, resolve, EnumDef, Extern, ResolveSeed, ResolvedChunk, ResolvedFunction, StructDef,
+    builtin_seed, resolve, EnumDef, ExprId, Extern, Hir, ResolveSeed, ResolvedChunk,
+    ResolvedFunction, StructDef,
 };
 use jtminus_syntax::{parse, render, Diagnostic, Span};
 
@@ -41,6 +43,8 @@ pub enum Value {
         variant: String,
         fields: Vec<Value>,
     },
+    /// Index into the session's closure table.
+    Closure(u32),
     Unit,
 }
 
@@ -55,6 +59,7 @@ impl Value {
             Value::Range { .. } => "range",
             Value::Struct { .. } => "struct",
             Value::Enum { .. } => "enum",
+            Value::Closure(_) => "closure",
             Value::Unit => "unit",
         }
     }
@@ -115,6 +120,7 @@ impl std::fmt::Display for Value {
                     write!(formatter, ")")
                 }
             }
+            Value::Closure(_) => write!(formatter, "fn"),
             Value::Unit => write!(formatter, "()"),
         }
     }
@@ -168,11 +174,20 @@ impl EvalError {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ClosureData {
+    pub hir: Hir,
+    pub body: ExprId,
+    pub local_count: u32,
+    pub captures: Vec<Value>,
+}
+
 /// Globals, functions, and output shared by every [`Backend`].
 #[derive(Debug)]
 pub struct ExecEnv {
     pub globals: Vec<Value>,
     pub functions: Vec<ResolvedFunction>,
+    pub closures: Vec<ClosureData>,
     pub output: Output,
 }
 
@@ -183,6 +198,8 @@ pub struct Session {
     env: ExecEnv,
     structs: Vec<StructDef>,
     enums: Vec<EnumDef>,
+    loading: Vec<PathBuf>,
+    loaded: HashSet<PathBuf>,
 }
 
 impl Default for Session {
@@ -206,9 +223,12 @@ impl Session {
             names,
             structs: Vec::new(),
             enums: Vec::new(),
+            loading: Vec::new(),
+            loaded: HashSet::new(),
             env: ExecEnv {
                 globals: Vec::new(),
                 functions: Vec::new(),
+                closures: Vec::new(),
                 output,
             },
         }
@@ -222,9 +242,77 @@ impl Session {
     }
 
     pub fn eval(&mut self, source: &str) -> Result<Value, EvalError> {
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        self.eval_in(source, &dir)
+    }
+
+    /// Run a file. `import` paths are resolved relative to that file.
+    pub fn eval_file(&mut self, path: &Path) -> Result<Value, EvalError> {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if self.loaded.contains(&path) {
+            return Ok(Value::Unit);
+        }
+        let source = std::fs::read_to_string(&path).map_err(|error| {
+            EvalError::Diagnostics(vec![Diagnostic::error(
+                Span::new(0, 0),
+                format!("could not read {}: {error}", path.display()),
+            )])
+        })?;
+        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        self.loading.push(path.clone());
+        let result = self.eval_in(&source, &dir);
+        self.loading.pop();
+        if result.is_ok() {
+            self.loaded.insert(path);
+        }
+        result
+    }
+
+    fn load_import(&mut self, dir: &Path, import_path: &str, span: Span) -> Result<(), EvalError> {
+        let child = dir.join(import_path);
+        let path = child.canonicalize().unwrap_or(child);
+        if self.loading.iter().any(|item| item == &path) {
+            return Err(EvalError::Diagnostics(vec![Diagnostic::error(
+                span,
+                format!("import cycle involving {}", path.display()),
+            )]));
+        }
+        if self.loaded.contains(&path) {
+            return Ok(());
+        }
+        let source = std::fs::read_to_string(&path).map_err(|_| {
+            EvalError::Diagnostics(vec![Diagnostic::error(
+                span,
+                format!("could not read `{import_path}`"),
+            )])
+        })?;
+        let child_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        self.loading.push(path.clone());
+        let result = self.eval_in(&source, &child_dir);
+        self.loading.pop();
+        match result {
+            Ok(_) => {
+                self.loaded.insert(path);
+                Ok(())
+            }
+            Err(error) => Err(EvalError::Diagnostics(vec![Diagnostic::error(
+                span,
+                format!(
+                    "error in {}:\n{}",
+                    import_path,
+                    error.render(import_path, &source)
+                ),
+            )])),
+        }
+    }
+
+    fn eval_in(&mut self, source: &str, dir: &Path) -> Result<Value, EvalError> {
         let ast = parse(source).map_err(|error| {
             EvalError::Diagnostics(vec![Diagnostic::error(error.span, error.message)])
         })?;
+        for import in &ast.imports {
+            self.load_import(dir, &import.path, import.span)?;
+        }
         let seed = ResolveSeed {
             bindings: self
                 .names
@@ -582,6 +670,49 @@ mod tests {
             }
             other => panic!("expected division by zero, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn closures_capture_by_value_and_generics_instantiate() {
+        let (_, output) = run("fn apply(f: fn(int) -> int, n: int) -> int { f(n) }
+             let add = fn(x) { x + 1 };
+             print(apply(add, 41));
+             let base = 10;
+             let bump = fn(x) { base + x };
+             base = 100;
+             print(bump(5));
+             fn id<T>(x: T) -> T { x }
+             struct Box<T> { value: T, fn get(self) -> T { self.value } }
+             print(id(\"hi\"));
+             let b = Box { value: 4 };
+             print(b.get());
+             fn outer() -> int { let f = fn() { return 3; }; f(); 7 }
+             print(outer());")
+        .unwrap();
+        assert_eq!(output, "42\n15\nhi\n4\n7\n");
+    }
+
+    #[test]
+    fn import_loads_a_file_once_and_rejects_cycles() {
+        let dir = std::env::temp_dir().join(format!("jtminus-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("math.jtm"), "fn square(n: int) -> int { n * n }\n").unwrap();
+        fs::write(
+            dir.join("main.jtm"),
+            "import \"math.jtm\";\nprint(square(6));\n",
+        )
+        .unwrap();
+        fs::write(dir.join("a.jtm"), "import \"b.jtm\";\n").unwrap();
+        fs::write(dir.join("b.jtm"), "import \"a.jtm\";\n").unwrap();
+        let mut session = Session::new();
+        session.eval_file(&dir.join("main.jtm")).unwrap();
+        assert_eq!(session.output(), "36\n");
+        let mut session = Session::new();
+        let error = session.eval_file(&dir.join("a.jtm")).unwrap_err();
+        let rendered = error.render("a.jtm", "import \"b.jtm\";\n");
+        assert!(rendered.contains("import cycle"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

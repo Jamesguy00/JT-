@@ -1,6 +1,6 @@
 # JT- language specification
 
-This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.3 is current. `ROADMAP.md` lists what comes next.
+This document matches the language implemented by the tests and the `jtminus` binary. Milestone 0.4 is current. `ROADMAP.md` lists what comes next.
 
 ## Source
 
@@ -19,7 +19,7 @@ string  = '"' { string-piece } '"'
 
 A string piece is an escape (`\n`, `\t`, `\"`, `\\`), a literal character other than `"`, `\`, or newline, a doubled brace (`{{` or `}}`), or an interpolation `{ expr }`. The expression inside braces uses the expression grammar, including nested strings. An unknown escape, a raw newline, or an unclosed quote is an error. An integer that does not fit in `i64` is an error. `1.` is not a float. `1..2` is an integer, `..`, and an integer.
 
-Keywords: `fn`, `let`, `return`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `struct`, `enum`, `match`, `true`, `false`.
+Keywords: `fn`, `let`, `return`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `struct`, `enum`, `match`, `import`, `true`, `false`.
 
 ## Types
 
@@ -98,6 +98,20 @@ match expr {
 Patterns are `_`, a binding, a literal, `Name::Variant(patterns)`, `Some` / `None` / `Ok` / `Err`, and `Name { field, field: pattern }`. A guard that is not true tries the next arm. An unguarded `_` or binding covers every remaining value. Otherwise every variant of an enum, `Option`, or `Result` must be covered, and `bool` must cover `true` and `false`. A missing case is `non-exhaustive match`.
 
 `expr?` unwraps `Some` or `Ok`. `None` or `Err` returns from the enclosing function. The function must return `Option` or `Result`, and a `Result` error type must match.
+
+## Closures, generics, and imports
+
+`fn (params) { block }` is a closure. Its type is `fn(...) -> R`. It copies the outer bindings it reads, so later assignments to those bindings do not change the closure. `return` leaves the closure, not the function that created it.
+
+```
+fn name<T, U>(params) -> type { block }
+struct Name<T> { field: type, ... }
+enum Name<T> { Variant(type), ... }
+```
+
+`T` and `U` are type parameters. A call or a literal infers them, and an annotation such as `Box<int>` states them. A generic name used without arguments is an error. Inside the generic item, a type parameter does not unify with a concrete type on its own.
+
+`import "path.jtm";` is a top-level item. The path is relative to the file that contains the import. The imported file is type-checked and run once, and its functions, structs, and enums become visible. A file already on the import stack is an `import cycle`.
 
 ## Functions
 

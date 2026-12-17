@@ -48,7 +48,7 @@ fn run_file(path: &str) -> ExitCode {
         }
     };
     let mut session = Session::with_output(Output::Inherit);
-    match session.eval(&source) {
+    match session.eval_file(std::path::Path::new(path)) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
             eprint!("{}", error.render(path, &source));

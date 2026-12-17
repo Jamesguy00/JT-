@@ -1,0 +1,7 @@
+fn apply(f: fn(int) -> int, n: int) -> int { f(n) }
+let add = fn(x) { x + 1 };
+print(apply(add, 41));
+let base = 10;
+let bump = fn(x) { base + x };
+base = 0;
+print(bump(5));

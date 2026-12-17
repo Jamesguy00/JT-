@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jtminus_syntax::{Ast, Diagnostic, Span};
+use jtminus_syntax::{Ast, Diagnostic, Span, TypeExpr};
 
 mod hir;
 mod types;
@@ -62,6 +62,7 @@ pub struct ResolvedChunk {
 pub struct ResolvedFunction {
     pub name: String,
     pub arity: u32,
+    pub type_params: Vec<String>,
     pub param_tys: Vec<Option<jtminus_syntax::TypeExpr>>,
     pub ret_ty: Option<jtminus_syntax::TypeExpr>,
     pub local_count: u32,
@@ -150,6 +151,10 @@ struct Resolver<'a> {
     place_form: HashMap<(bool, u32), Form>,
     expr_form: HashMap<u32, Form>,
     seed_structs: usize,
+    /// Scope index at which the current closure started. Outer places are captured.
+    capture_floor: Option<usize>,
+    captures: Vec<Place>,
+    capture_slots: HashMap<(bool, u32), u32>,
 }
 
 impl<'a> Resolver<'a> {
@@ -177,6 +182,9 @@ impl<'a> Resolver<'a> {
             place_form: HashMap::new(),
             expr_form: HashMap::new(),
             seed_structs: seed.structs.len(),
+            capture_floor: None,
+            captures: Vec::new(),
+            capture_slots: HashMap::new(),
         }
     }
 
@@ -238,6 +246,7 @@ impl<'a> Resolver<'a> {
         ResolvedFunction {
             name: function.name,
             arity: function.params.len() as u32,
+            type_params: function.type_params,
             param_tys: function
                 .params
                 .iter()
@@ -463,6 +472,9 @@ impl<'a> Resolver<'a> {
                 return self.resolve_match(scrutinee, &arms, span);
             }
             jtminus_syntax::ExprKind::Try(inner) => ExprKind::Try(self.resolve_expr(inner)),
+            jtminus_syntax::ExprKind::Closure { params, ret, body } => {
+                return self.resolve_closure(&params, ret, body, span);
+            }
         };
         self.push_expr(kind, span)
     }
@@ -474,22 +486,28 @@ impl<'a> Resolver<'a> {
         span: Span,
     ) -> Callee {
         let expr = self.ast.expr(callee).clone();
-        let jtminus_syntax::ExprKind::Ident(name) = expr.kind else {
-            self.error(expr.span, "can only call functions by name");
-            return Callee::Builtin;
+        let jtminus_syntax::ExprKind::Ident(name) = &expr.kind else {
+            let value = self.resolve_expr(callee);
+            return Callee::Value(value);
         };
-        match self.lookup(&name) {
-            Some(Binding::Function { index, arity }) => {
-                self.check_arity(&name, arity, argc, span);
+        match self.lookup_scoped(name) {
+            Some((Binding::Function { index, arity }, _)) => {
+                self.check_arity(name, arity, argc, span);
                 Callee::Function(index)
             }
-            Some(Binding::Builtin { arity }) => {
-                self.check_arity(&name, arity, argc, span);
+            Some((Binding::Builtin { arity }, _)) => {
+                self.check_arity(name, arity, argc, span);
                 Callee::Builtin
             }
-            Some(
-                Binding::Global(_) | Binding::Local(_) | Binding::Struct(_) | Binding::Enum(_),
-            ) => {
+            Some((Binding::Global(slot), depth)) => {
+                let place = self.capture_if_needed(Place::Global(slot), depth);
+                Callee::Value(self.push_expr(ExprKind::Place(place), expr.span))
+            }
+            Some((Binding::Local(slot), depth)) => {
+                let place = self.capture_if_needed(Place::Local(slot), depth);
+                Callee::Value(self.push_expr(ExprKind::Place(place), expr.span))
+            }
+            Some((Binding::Struct(_) | Binding::Enum(_), _)) => {
                 self.error(expr.span, format!("`{name}` is not a function"));
                 Callee::Builtin
             }
@@ -501,15 +519,20 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve_value(&mut self, name: &str, span: Span) -> Place {
-        match self.lookup(name) {
-            Some(Binding::Global(slot)) => Place::Global(slot),
-            Some(Binding::Local(slot)) => Place::Local(slot),
-            Some(
+        match self.lookup_scoped(name) {
+            Some((Binding::Global(slot), depth)) => {
+                self.capture_if_needed(Place::Global(slot), depth)
+            }
+            Some((Binding::Local(slot), depth)) => {
+                self.capture_if_needed(Place::Local(slot), depth)
+            }
+            Some((
                 Binding::Function { .. }
                 | Binding::Builtin { .. }
                 | Binding::Struct(_)
                 | Binding::Enum(_),
-            ) => {
+                _,
+            )) => {
                 self.error(span, format!("cannot use `{name}` as a value"));
                 Place::Global(0)
             }
@@ -632,12 +655,82 @@ impl<'a> Resolver<'a> {
     }
 
     fn lookup(&self, name: &str) -> Option<Binding> {
-        for scope in self.scopes.iter().rev() {
+        self.lookup_scoped(name).map(|(binding, _)| binding)
+    }
+
+    fn lookup_scoped(&self, name: &str) -> Option<(Binding, usize)> {
+        for (depth, scope) in self.scopes.iter().enumerate().rev() {
             if let Some(binding) = scope.get(name) {
-                return Some(*binding);
+                return Some((*binding, depth));
             }
         }
         None
+    }
+
+    fn capture_if_needed(&mut self, place: Place, depth: usize) -> Place {
+        let Some(floor) = self.capture_floor else {
+            return place;
+        };
+        if depth >= floor {
+            return place;
+        }
+        let key = place_key(place);
+        if let Some(slot) = self.capture_slots.get(&key).copied() {
+            return Place::Local(slot);
+        }
+        let slot = self.next_local;
+        self.next_local += 1;
+        self.capture_slots.insert(key, slot);
+        self.captures.push(place);
+        if let Some(form) = self.place_form.get(&key).cloned() {
+            self.note_place(Place::Local(slot), form);
+        }
+        Place::Local(slot)
+    }
+
+    fn resolve_closure(
+        &mut self,
+        params: &[jtminus_syntax::Param],
+        ret: Option<TypeExpr>,
+        body: jtminus_syntax::ExprId,
+        span: Span,
+    ) -> ExprId {
+        let saved_floor = self.capture_floor;
+        let saved_captures = std::mem::take(&mut self.captures);
+        let saved_slots = std::mem::take(&mut self.capture_slots);
+        let saved_next = self.next_local;
+        let saved_function = self.in_function;
+        self.capture_floor = Some(self.scopes.len());
+        self.next_local = 0;
+        self.in_function = true;
+        self.push_scope();
+        let param_tys = params
+            .iter()
+            .map(|param| {
+                let place = self.bind_new(&param.name, param.span);
+                self.note_annotated(place, param.ty.as_ref());
+                param.ty.clone()
+            })
+            .collect();
+        let body = self.resolve_expr(body);
+        let local_count = self.next_local;
+        let captures = std::mem::take(&mut self.captures);
+        self.pop_scope();
+        self.capture_floor = saved_floor;
+        self.captures = saved_captures;
+        self.capture_slots = saved_slots;
+        self.next_local = saved_next;
+        self.in_function = saved_function;
+        self.push_expr(
+            ExprKind::Closure {
+                params: param_tys,
+                ret,
+                body,
+                captures,
+                local_count,
+            },
+            span,
+        )
     }
 
     fn scope_has(&self, name: &str) -> bool {
@@ -681,6 +774,7 @@ impl<'a> Resolver<'a> {
             }
             self.structs.push(StructDef {
                 name: decl.name,
+                type_params: decl.type_params,
                 fields,
                 methods: Vec::new(),
                 span: decl.span,
@@ -715,6 +809,7 @@ impl<'a> Resolver<'a> {
             }
             self.enums.push(EnumDef {
                 name: decl.name,
+                type_params: decl.type_params,
                 variants,
                 span: decl.span,
             });

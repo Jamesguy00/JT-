@@ -41,6 +41,8 @@ pub enum Adt {
 pub enum Callee {
     Function(u32),
     Builtin,
+    /// Call a value, usually a closure.
+    Value(ExprId),
 }
 
 /// One piece of a resolved string template. Expression ids are HIR ids.
@@ -126,6 +128,14 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     Try(ExprId),
+    Closure {
+        params: Vec<Option<TypeExpr>>,
+        ret: Option<TypeExpr>,
+        body: ExprId,
+        /// Outer places copied into the closure, in local-slot order.
+        captures: Vec<Place>,
+        local_count: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,6 +265,7 @@ pub struct MethodDef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructDef {
     pub name: String,
+    pub type_params: Vec<String>,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<MethodDef>,
     pub span: Span,
@@ -269,6 +280,7 @@ pub struct VariantDef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnumDef {
     pub name: String,
+    pub type_params: Vec<String>,
     pub variants: Vec<VariantDef>,
     pub span: Span,
 }

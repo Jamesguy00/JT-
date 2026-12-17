@@ -82,12 +82,24 @@ enum Node {
     Option(u32),
     #[allow(dead_code)]
     Result(u32, u32),
+    /// A generic type parameter. It unifies only with itself.
+    Rigid(u32),
+    StructApp {
+        index: u32,
+        args: Vec<u32>,
+    },
+    EnumApp {
+        index: u32,
+        args: Vec<u32>,
+    },
 }
 
 #[derive(Clone)]
 struct Sig {
     params: Vec<u32>,
     ret: u32,
+    /// Rigid type-parameter nodes, in declaration order.
+    generics: Vec<u32>,
 }
 
 enum Which {
@@ -109,6 +121,10 @@ struct Cx<'a> {
     sigs: HashMap<u32, Sig>,
     /// `(struct index, method index)` → return type variable.
     method_rets: HashMap<(u32, u32), u32>,
+    /// Type-parameter name → rigid node, while checking one generic item.
+    type_subst: HashMap<String, u32>,
+    /// Struct index → rigid nodes for its type parameters.
+    struct_rigids: HashMap<u32, Vec<u32>>,
     ret: Option<u32>,
     int: u32,
     float: u32,
@@ -132,6 +148,8 @@ impl<'a> Cx<'a> {
             globals: HashMap::new(),
             sigs: HashMap::new(),
             method_rets: HashMap::new(),
+            type_subst: HashMap::new(),
+            struct_rigids: HashMap::new(),
             ret: None,
             int: 0,
             float: 0,
@@ -197,6 +215,18 @@ impl<'a> Cx<'a> {
 
     fn result_ty(&mut self, ok: u32, err: u32) -> u32 {
         self.primitive(Node::Result(ok, err))
+    }
+
+    fn rigid(&mut self, index: u32) -> u32 {
+        self.primitive(Node::Rigid(index))
+    }
+
+    fn struct_app(&mut self, index: u32, args: Vec<u32>) -> u32 {
+        self.primitive(Node::StructApp { index, args })
+    }
+
+    fn enum_app(&mut self, index: u32, args: Vec<u32>) -> u32 {
+        self.primitive(Node::EnumApp { index, args })
     }
 
     fn find(&mut self, mut ty: u32) -> u32 {
@@ -306,6 +336,42 @@ impl<'a> Cx<'a> {
                 self.link(a, b);
                 true
             }
+            (Node::Rigid(x), Node::Rigid(y)) if x == y => {
+                self.link(a, b);
+                true
+            }
+            (Node::StructApp { index: x, args: xs }, Node::StructApp { index: y, args: ys })
+                if x == y && xs.len() == ys.len() =>
+            {
+                let ok = xs
+                    .into_iter()
+                    .zip(ys)
+                    .all(|(left, right)| self.unify(left, right, span));
+                if ok {
+                    let a = self.find(a);
+                    let b = self.find(b);
+                    if a != b {
+                        self.link(a, b);
+                    }
+                }
+                ok
+            }
+            (Node::EnumApp { index: x, args: xs }, Node::EnumApp { index: y, args: ys })
+                if x == y && xs.len() == ys.len() =>
+            {
+                let ok = xs
+                    .into_iter()
+                    .zip(ys)
+                    .all(|(left, right)| self.unify(left, right, span));
+                if ok {
+                    let a = self.find(a);
+                    let b = self.find(b);
+                    if a != b {
+                        self.link(a, b);
+                    }
+                }
+                ok
+            }
             (Node::Option(x), Node::Option(y)) => {
                 let ok = self.unify(x, y, span);
                 if ok {
@@ -406,6 +472,9 @@ impl<'a> Cx<'a> {
                     self.render_depth(ret, depth - 1)
                 )
             }
+            Node::Rigid(_) => "?".to_string(),
+            Node::StructApp { index, args } => self.render_app(index, &args, true, depth),
+            Node::EnumApp { index, args } => self.render_app(index, &args, false, depth),
             Node::Struct(index) => self
                 .chunk
                 .structs
@@ -425,6 +494,27 @@ impl<'a> Cx<'a> {
                 self.render_depth(err, depth - 1)
             ),
         }
+    }
+
+    fn render_app(&mut self, index: u32, args: &[u32], is_struct: bool, depth: u32) -> String {
+        let name = if is_struct {
+            self.chunk
+                .structs
+                .get(index as usize)
+                .map(|def| def.name.clone())
+                .unwrap_or_else(|| "struct".to_string())
+        } else {
+            self.chunk
+                .enums
+                .get(index as usize)
+                .map(|def| def.name.clone())
+                .unwrap_or_else(|| "enum".to_string())
+        };
+        let rendered: Vec<_> = args
+            .iter()
+            .map(|arg| self.render_depth(*arg, depth - 1))
+            .collect();
+        format!("{name}<{}>", rendered.join(", "))
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
@@ -467,6 +557,13 @@ impl<'a> Cx<'a> {
                 })
                 .take(func.param_tys.len())
                 .collect();
+            self.type_subst.clear();
+            let mut generics = Vec::new();
+            for (index, name) in func.type_params.iter().enumerate() {
+                let rigid = self.rigid(index as u32);
+                self.type_subst.insert(name.clone(), rigid);
+                generics.push(rigid);
+            }
             let params =
                 func.param_tys
                     .iter()
@@ -481,7 +578,12 @@ impl<'a> Cx<'a> {
                 Some(ty) => self.lower_type(ty, func.span),
                 None => self.fresh(),
             };
-            let sig = Sig { params, ret };
+            self.type_subst.clear();
+            let sig = Sig {
+                params,
+                ret,
+                generics,
+            };
             if bound_at < bound.len() && bound[bound_at].0 == func.name {
                 self.sigs.insert(bound[bound_at].1, sig.clone());
                 bound_at += 1;
@@ -493,26 +595,42 @@ impl<'a> Cx<'a> {
 
     fn lower_type(&mut self, ty: &TypeExpr, span: Span) -> u32 {
         match ty {
-            TypeExpr::Named(name) => match name.as_str() {
-                "int" => self.int,
-                "float" => self.float,
-                "bool" => self.bool_ty,
-                "str" => self.str_ty,
-                "unit" => self.unit,
-                _ => {
-                    if let Some(index) = self.chunk.structs.iter().position(|def| def.name == *name)
-                    {
-                        self.struct_ty(index as u32)
-                    } else if let Some(index) =
-                        self.chunk.enums.iter().position(|def| def.name == *name)
-                    {
-                        self.enum_ty(index as u32)
-                    } else {
-                        self.error(span, format!("unknown type `{name}`"));
-                        self.error
+            TypeExpr::Named(name) => {
+                if let Some(rigid) = self.type_subst.get(name).copied() {
+                    return rigid;
+                }
+                match name.as_str() {
+                    "int" => self.int,
+                    "float" => self.float,
+                    "bool" => self.bool_ty,
+                    "str" => self.str_ty,
+                    "unit" => self.unit,
+                    _ => {
+                        if let Some(index) =
+                            self.chunk.structs.iter().position(|def| def.name == *name)
+                        {
+                            if self.chunk.structs[index].type_params.is_empty() {
+                                self.struct_ty(index as u32)
+                            } else {
+                                self.error(span, format!("`{name}` requires type arguments"));
+                                self.error
+                            }
+                        } else if let Some(index) =
+                            self.chunk.enums.iter().position(|def| def.name == *name)
+                        {
+                            if self.chunk.enums[index].type_params.is_empty() {
+                                self.enum_ty(index as u32)
+                            } else {
+                                self.error(span, format!("`{name}` requires type arguments"));
+                                self.error
+                            }
+                        } else {
+                            self.error(span, format!("unknown type `{name}`"));
+                            self.error
+                        }
                     }
                 }
-            },
+            }
             TypeExpr::Array(elem) => {
                 let elem = self.lower_type(elem, span);
                 self.array_ty(elem)
@@ -533,8 +651,12 @@ impl<'a> Cx<'a> {
                     self.result_ty(ok, err)
                 }
                 _ => {
-                    self.error(span, format!("unknown type `{name}`"));
-                    self.error
+                    if let Some(applied) = self.apply_named(name, args, span) {
+                        applied
+                    } else {
+                        self.error(span, format!("unknown type `{name}`"));
+                        self.error
+                    }
                 }
             },
         }
@@ -543,6 +665,14 @@ impl<'a> Cx<'a> {
     fn check_function(&mut self, index: usize, sig: &Sig) {
         self.which = Which::Func(index);
         self.locals.clear();
+        self.type_subst.clear();
+        for (name, rigid) in self.chunk.functions[index]
+            .type_params
+            .iter()
+            .zip(&sig.generics)
+        {
+            self.type_subst.insert(name.clone(), *rigid);
+        }
         for (slot, ty) in sig.params.iter().enumerate() {
             self.locals.insert(slot as u32, *ty);
         }
@@ -551,13 +681,26 @@ impl<'a> Cx<'a> {
         self.eval_expr(body, Some(sig.ret));
         self.ret = None;
         self.locals.clear();
+        self.type_subst.clear();
     }
 
     fn prepare_method_rets(&mut self) {
         let structs = self.chunk.structs.len();
         for struct_index in 0..structs {
+            let names = self.chunk.structs[struct_index].type_params.clone();
+            let mut rigids = Vec::new();
+            for (index, name) in names.iter().enumerate() {
+                let rigid = self.rigid(index as u32);
+                self.type_subst.insert(name.clone(), rigid);
+                rigids.push(rigid);
+            }
+            self.struct_rigids.insert(struct_index as u32, rigids);
+            self.type_subst.clear();
+        }
+        for struct_index in 0..structs {
             let methods = self.chunk.structs[struct_index].methods.len();
             for method in 0..methods {
+                self.bind_struct_subst(struct_index as u32);
                 let annotated = self.chunk.structs[struct_index].methods[method].ret.clone();
                 let span = self.chunk.structs[struct_index].methods[method].span;
                 let ret = match &annotated {
@@ -566,7 +709,26 @@ impl<'a> Cx<'a> {
                 };
                 self.method_rets
                     .insert((struct_index as u32, method as u32), ret);
+                self.type_subst.clear();
             }
+        }
+    }
+
+    fn bind_struct_subst(&mut self, struct_index: u32) {
+        self.type_subst.clear();
+        let names = self
+            .chunk
+            .structs
+            .get(struct_index as usize)
+            .map(|def| def.type_params.clone())
+            .unwrap_or_default();
+        let rigids = self
+            .struct_rigids
+            .get(&struct_index)
+            .cloned()
+            .unwrap_or_default();
+        for (name, rigid) in names.iter().zip(rigids) {
+            self.type_subst.insert(name.clone(), rigid);
         }
     }
 
@@ -592,8 +754,18 @@ impl<'a> Cx<'a> {
         };
         self.locals.clear();
         let mut slot = 0u32;
+        self.bind_struct_subst(struct_index as u32);
         if has_self {
-            let self_ty = self.struct_ty(struct_index as u32);
+            let rigids = self
+                .struct_rigids
+                .get(&(struct_index as u32))
+                .cloned()
+                .unwrap_or_default();
+            let self_ty = if rigids.is_empty() {
+                self.struct_ty(struct_index as u32)
+            } else {
+                self.struct_app(struct_index as u32, rigids)
+            };
             self.locals.insert(slot, self_ty);
             slot += 1;
         }
@@ -616,6 +788,7 @@ impl<'a> Cx<'a> {
         self.eval_expr(body, Some(ret));
         self.ret = None;
         self.locals.clear();
+        self.type_subst.clear();
         let _ = param_tys;
     }
 
@@ -782,7 +955,9 @@ impl<'a> Cx<'a> {
                     None => self.unit,
                 }
             }
-            ExprKind::StructLit { index, fields } => self.struct_lit(index, &fields, span),
+            ExprKind::StructLit { index, fields } => {
+                self.struct_lit(index, &fields, span, expected)
+            }
             ExprKind::Field { target, index } => self.field_ty(target, index, span),
             ExprKind::Construct { adt, variant, args } => {
                 self.construct(adt, variant, &args, span, expected)
@@ -795,7 +970,66 @@ impl<'a> Cx<'a> {
             } => self.method_call(receiver, struct_index, method, &args, span),
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, &arms, span),
             ExprKind::Try(inner) => self.try_expr(inner, span),
+            ExprKind::Closure {
+                params,
+                ret,
+                body,
+                captures,
+                ..
+            } => self.closure_ty(&params, ret.as_ref(), body, &captures, span, expected),
         }
+    }
+
+    fn closure_ty(
+        &mut self,
+        params: &[Option<TypeExpr>],
+        ret: Option<&TypeExpr>,
+        body: ExprId,
+        captures: &[Place],
+        span: Span,
+        expected: Option<u32>,
+    ) -> u32 {
+        let expected_fun = expected.and_then(|ty| match self.node(ty) {
+            Node::Fun { params, ret } => Some((params, ret)),
+            _ => None,
+        });
+        let saved_locals = self.locals.clone();
+        let saved_ret = self.ret;
+        self.locals.clear();
+        let mut slot = 0u32;
+        for place in captures {
+            let ty = self.place_ty(*place);
+            self.locals.insert(slot, ty);
+            slot += 1;
+        }
+        let mut param_tys = Vec::new();
+        for (index, ty) in params.iter().enumerate() {
+            let lowered = if let Some(ty) = ty {
+                self.lower_type(ty, span)
+            } else if let Some((expected_params, _)) = &expected_fun {
+                expected_params
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| self.fresh())
+            } else {
+                self.fresh()
+            };
+            self.locals.insert(slot, lowered);
+            param_tys.push(lowered);
+            slot += 1;
+        }
+        let ret_ty = if let Some(ty) = ret {
+            self.lower_type(ty, span)
+        } else if let Some((_, expected_ret)) = expected_fun {
+            expected_ret
+        } else {
+            self.fresh()
+        };
+        self.ret = Some(ret_ty);
+        self.eval_expr(body, Some(ret_ty));
+        self.locals = saved_locals;
+        self.ret = saved_ret;
+        self.fun_ty(param_tys, ret_ty)
     }
 
     fn array_literal(&mut self, elems: &[ExprId], span: Span, expected: Option<u32>) -> u32 {
@@ -1165,7 +1399,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn call(&mut self, callee: Callee, args: &[ExprId], _span: Span) -> u32 {
+    fn call(&mut self, callee: Callee, args: &[ExprId], span: Span) -> u32 {
         match callee {
             Callee::Builtin => {
                 for arg in args {
@@ -1180,18 +1414,139 @@ impl<'a> Cx<'a> {
                     }
                     return self.fresh();
                 };
-                if sig.params.len() != args.len() {
+                let (params, ret) = self.instantiate(&sig);
+                if params.len() != args.len() {
                     for arg in args {
                         self.eval_expr(*arg, None);
                     }
                     return self.error;
                 }
-                for (arg, param) in args.iter().zip(sig.params) {
+                for (arg, param) in args.iter().zip(params) {
                     self.eval_expr(*arg, Some(param));
                 }
-                sig.ret
+                ret
+            }
+            Callee::Value(callee) => {
+                let callee_ty = self.eval_expr(callee, None);
+                let Node::Fun { params, ret } = self.node(callee_ty) else {
+                    let found = self.render(callee_ty);
+                    self.error(span, format!("type error: cannot call {found}"));
+                    for arg in args {
+                        self.eval_expr(*arg, None);
+                    }
+                    return self.error;
+                };
+                if params.len() != args.len() {
+                    self.error(
+                        span,
+                        format!(
+                            "type error: expected {} arguments, found {}",
+                            params.len(),
+                            args.len()
+                        ),
+                    );
+                }
+                for (arg, param) in args.iter().zip(params) {
+                    self.eval_expr(*arg, Some(param));
+                }
+                ret
             }
         }
+    }
+
+    fn instantiate(&mut self, sig: &Sig) -> (Vec<u32>, u32) {
+        if sig.generics.is_empty() {
+            return (sig.params.clone(), sig.ret);
+        }
+        let mut map = HashMap::new();
+        for rigid in &sig.generics {
+            map.insert(*rigid, self.fresh());
+        }
+        let params = sig
+            .params
+            .iter()
+            .map(|ty| self.subst_ty(*ty, &map))
+            .collect();
+        (params, self.subst_ty(sig.ret, &map))
+    }
+
+    fn subst_ty(&mut self, ty: u32, map: &HashMap<u32, u32>) -> u32 {
+        let ty = self.find(ty);
+        if let Some(replacement) = map.get(&ty).copied() {
+            return replacement;
+        }
+        match self.node(ty) {
+            Node::Array(inner) => {
+                let inner = self.subst_ty(inner, map);
+                self.array_ty(inner)
+            }
+            Node::Fun { params, ret } => {
+                let params = params
+                    .into_iter()
+                    .map(|param| self.subst_ty(param, map))
+                    .collect();
+                let ret = self.subst_ty(ret, map);
+                self.fun_ty(params, ret)
+            }
+            Node::Option(inner) => {
+                let inner = self.subst_ty(inner, map);
+                self.option_ty(inner)
+            }
+            Node::Result(ok, err) => {
+                let ok = self.subst_ty(ok, map);
+                let err = self.subst_ty(err, map);
+                self.result_ty(ok, err)
+            }
+            Node::StructApp { index, args } => {
+                let args = args
+                    .into_iter()
+                    .map(|arg| self.subst_ty(arg, map))
+                    .collect();
+                self.struct_app(index, args)
+            }
+            Node::EnumApp { index, args } => {
+                let args = args
+                    .into_iter()
+                    .map(|arg| self.subst_ty(arg, map))
+                    .collect();
+                self.enum_app(index, args)
+            }
+            _ => ty,
+        }
+    }
+
+    fn apply_named(&mut self, name: &str, args: &[TypeExpr], span: Span) -> Option<u32> {
+        if let Some(index) = self.chunk.structs.iter().position(|def| def.name == name) {
+            let expected = self.chunk.structs[index].type_params.len();
+            if expected != args.len() {
+                self.error(
+                    span,
+                    format!(
+                        "`{name}` expects {expected} type arguments, found {}",
+                        args.len()
+                    ),
+                );
+                return Some(self.error);
+            }
+            let lowered = args.iter().map(|ty| self.lower_type(ty, span)).collect();
+            return Some(self.struct_app(index as u32, lowered));
+        }
+        if let Some(index) = self.chunk.enums.iter().position(|def| def.name == name) {
+            let expected = self.chunk.enums[index].type_params.len();
+            if expected != args.len() {
+                self.error(
+                    span,
+                    format!(
+                        "`{name}` expects {expected} type arguments, found {}",
+                        args.len()
+                    ),
+                );
+                return Some(self.error);
+            }
+            let lowered = args.iter().map(|ty| self.lower_type(ty, span)).collect();
+            return Some(self.enum_app(index as u32, lowered));
+        }
+        None
     }
 
     fn lvalue_ty(&mut self, target: &LValue, span: Span) -> u32 {
@@ -1228,13 +1583,33 @@ impl<'a> Cx<'a> {
                     return self.error;
                 }
                 match self.node(container) {
-                    Node::Struct(struct_index) => self
-                        .chunk
-                        .structs
-                        .get(struct_index as usize)
-                        .and_then(|def| def.fields.get(*index as usize))
-                        .map(|field| self.lower_type(&field.ty.clone(), span))
-                        .unwrap_or(self.error),
+                    Node::Struct(struct_index)
+                    | Node::StructApp {
+                        index: struct_index,
+                        ..
+                    } => {
+                        let args = match self.node(container) {
+                            Node::StructApp { args, .. } => args,
+                            _ => Vec::new(),
+                        };
+                        let (names, field_ty) = self
+                            .chunk
+                            .structs
+                            .get(struct_index as usize)
+                            .and_then(|def| {
+                                def.fields
+                                    .get(*index as usize)
+                                    .map(|field| (def.type_params.clone(), field.ty.clone()))
+                            })
+                            .unwrap_or_else(|| (Vec::new(), TypeExpr::Named("unit".to_string())));
+                        let saved = self.type_subst.clone();
+                        for (name, arg) in names.iter().zip(&args) {
+                            self.type_subst.insert(name.clone(), *arg);
+                        }
+                        let lowered = self.lower_type(&field_ty, span);
+                        self.type_subst = saved;
+                        lowered
+                    }
                     Node::Error => self.error,
                     _ => {
                         let name = self.render(container);
@@ -1246,18 +1621,67 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn struct_lit(&mut self, index: u32, fields: &[ExprId], span: Span) -> u32 {
-        let tys: Vec<TypeExpr> = self
+    fn struct_lit(
+        &mut self,
+        index: u32,
+        fields: &[ExprId],
+        span: Span,
+        expected: Option<u32>,
+    ) -> u32 {
+        let (names, tys): (Vec<String>, Vec<TypeExpr>) = self
             .chunk
             .structs
             .get(index as usize)
-            .map(|def| def.fields.iter().map(|field| field.ty.clone()).collect())
+            .map(|def| {
+                (
+                    def.type_params.clone(),
+                    def.fields.iter().map(|field| field.ty.clone()).collect(),
+                )
+            })
             .unwrap_or_default();
+        let args = self.type_args(names.len(), expected, true, index);
+        let saved = self.type_subst.clone();
+        for (name, arg) in names.iter().zip(&args) {
+            self.type_subst.insert(name.clone(), *arg);
+        }
         for (expr, ty) in fields.iter().zip(&tys) {
             let expected = self.lower_type(ty, span);
             self.eval_expr(*expr, Some(expected));
         }
-        self.struct_ty(index)
+        self.type_subst = saved;
+        if args.is_empty() {
+            self.struct_ty(index)
+        } else {
+            self.struct_app(index, args)
+        }
+    }
+
+    fn type_args(
+        &mut self,
+        count: usize,
+        expected: Option<u32>,
+        is_struct: bool,
+        index: u32,
+    ) -> Vec<u32> {
+        if count == 0 {
+            return Vec::new();
+        }
+        if let Some(ty) = expected {
+            match self.node(ty) {
+                Node::StructApp { index: found, args }
+                    if is_struct && found == index && args.len() == count =>
+                {
+                    return args;
+                }
+                Node::EnumApp { index: found, args }
+                    if !is_struct && found == index && args.len() == count =>
+                {
+                    return args;
+                }
+                _ => {}
+            }
+        }
+        (0..count).map(|_| self.fresh()).collect()
     }
 
     fn field_ty(&mut self, target: ExprId, index: u32, span: Span) -> u32 {
@@ -1266,13 +1690,33 @@ impl<'a> Cx<'a> {
             return self.error;
         }
         match self.node(target_ty) {
-            Node::Struct(struct_index) => self
-                .chunk
-                .structs
-                .get(struct_index as usize)
-                .and_then(|def| def.fields.get(index as usize))
-                .map(|field| self.lower_type(&field.ty.clone(), span))
-                .unwrap_or(self.error),
+            Node::Struct(struct_index)
+            | Node::StructApp {
+                index: struct_index,
+                ..
+            } => {
+                let args = match self.node(target_ty) {
+                    Node::StructApp { args, .. } => args,
+                    _ => Vec::new(),
+                };
+                let (names, field_ty) = self
+                    .chunk
+                    .structs
+                    .get(struct_index as usize)
+                    .and_then(|def| {
+                        def.fields
+                            .get(index as usize)
+                            .map(|field| (def.type_params.clone(), field.ty.clone()))
+                    })
+                    .unwrap_or_else(|| (Vec::new(), TypeExpr::Named("unit".to_string())));
+                let saved = self.type_subst.clone();
+                for (name, arg) in names.iter().zip(&args) {
+                    self.type_subst.insert(name.clone(), *arg);
+                }
+                let lowered = self.lower_type(&field_ty, span);
+                self.type_subst = saved;
+                lowered
+            }
             _ => {
                 let name = self.render(target_ty);
                 self.error(span, format!("type error: cannot read field of {name}"));
@@ -1318,6 +1762,13 @@ impl<'a> Cx<'a> {
                 self.result_ty(ok, err)
             }
             Adt::Enum(index) => {
+                let names = self
+                    .chunk
+                    .enums
+                    .get(index as usize)
+                    .map(|def| def.type_params.clone())
+                    .unwrap_or_default();
+                let type_args = self.type_args(names.len(), expected, false, index);
                 let fields = self
                     .chunk
                     .enums
@@ -1325,11 +1776,20 @@ impl<'a> Cx<'a> {
                     .and_then(|def| def.variants.get(variant as usize))
                     .map(|variant| variant.fields.clone())
                     .unwrap_or_default();
+                let saved = self.type_subst.clone();
+                for (name, arg) in names.iter().zip(&type_args) {
+                    self.type_subst.insert(name.clone(), *arg);
+                }
                 for (arg, ty) in args.iter().zip(&fields) {
                     let expected = self.lower_type(ty, span);
                     self.eval_expr(*arg, Some(expected));
                 }
-                self.enum_ty(index)
+                self.type_subst = saved;
+                if type_args.is_empty() {
+                    self.enum_ty(index)
+                } else {
+                    self.enum_app(index, type_args)
+                }
             }
             Adt::Struct(_) => self.error,
         }
@@ -1343,8 +1803,45 @@ impl<'a> Cx<'a> {
         args: &[ExprId],
         span: Span,
     ) -> u32 {
-        let receiver_ty = self.struct_ty(struct_index);
-        self.eval_expr(receiver, Some(receiver_ty));
+        let receiver_ty = self.eval_expr(receiver, None);
+        let type_args = match self.node(receiver_ty) {
+            Node::Struct(index) if index == struct_index => Vec::new(),
+            Node::StructApp { index, args } if index == struct_index => args,
+            Node::Unbound => {
+                let count = self
+                    .chunk
+                    .structs
+                    .get(struct_index as usize)
+                    .map(|def| def.type_params.len())
+                    .unwrap_or(0);
+                let args: Vec<u32> = (0..count).map(|_| self.fresh()).collect();
+                let expected = if args.is_empty() {
+                    self.struct_ty(struct_index)
+                } else {
+                    self.struct_app(struct_index, args.clone())
+                };
+                self.unify(receiver_ty, expected, span);
+                args
+            }
+            _ => {
+                let found = self.render(receiver_ty);
+                self.error(
+                    span,
+                    format!("type error: expected a struct, found {found}"),
+                );
+                Vec::new()
+            }
+        };
+        let names = self
+            .chunk
+            .structs
+            .get(struct_index as usize)
+            .map(|def| def.type_params.clone())
+            .unwrap_or_default();
+        let saved = self.type_subst.clone();
+        for (name, arg) in names.iter().zip(&type_args) {
+            self.type_subst.insert(name.clone(), *arg);
+        }
         let params = self
             .chunk
             .structs
@@ -1359,10 +1856,27 @@ impl<'a> Cx<'a> {
             };
             self.eval_expr(*arg, Some(expected));
         }
-        self.method_rets
+        let ret = self
+            .method_rets
             .get(&(struct_index, method))
             .copied()
-            .unwrap_or(self.unit)
+            .unwrap_or(self.unit);
+        let rigids = self
+            .struct_rigids
+            .get(&struct_index)
+            .cloned()
+            .unwrap_or_default();
+        let mut map = HashMap::new();
+        for (rigid, arg) in rigids.iter().zip(&type_args) {
+            map.insert(*rigid, *arg);
+        }
+        let ret = if map.is_empty() {
+            ret
+        } else {
+            self.subst_ty(ret, &map)
+        };
+        self.type_subst = saved;
+        ret
     }
 
     fn match_expr(&mut self, scrutinee: ExprId, arms: &[MatchArm], span: Span) -> u32 {
@@ -1401,6 +1915,34 @@ impl<'a> Cx<'a> {
                 variant,
                 fields,
             } => {
+                if let Adt::Enum(index) = *adt {
+                    let names = self
+                        .chunk
+                        .enums
+                        .get(index as usize)
+                        .map(|def| def.type_params.clone())
+                        .unwrap_or_default();
+                    let args = match self.node(ty) {
+                        Node::EnumApp { index: found, args } if found == index => args,
+                        _ => names.iter().map(|_| self.fresh()).collect(),
+                    };
+                    let constructed = if names.is_empty() {
+                        self.enum_ty(index)
+                    } else {
+                        self.enum_app(index, args.clone())
+                    };
+                    self.unify(ty, constructed, span);
+                    let saved = self.type_subst.clone();
+                    for (name, arg) in names.iter().zip(&args) {
+                        self.type_subst.insert(name.clone(), *arg);
+                    }
+                    let field_tys = self.variant_fields(*adt, *variant, span);
+                    self.type_subst = saved;
+                    for (field, field_ty) in fields.iter().zip(field_tys) {
+                        self.bind_pattern(field, field_ty, span);
+                    }
+                    return;
+                }
                 let constructed = self.variant_type(*adt, *variant, span);
                 self.unify(ty, constructed, span);
                 let field_tys = match (*adt, self.node(ty)) {
@@ -1580,7 +2122,7 @@ impl<'a> Cx<'a> {
                     .flatten()
                     .collect()
             }
-            Node::Enum(index) => {
+            Node::Enum(index) | Node::EnumApp { index, .. } => {
                 let names: Vec<String> = self
                     .chunk
                     .enums
@@ -1729,7 +2271,13 @@ fn arith_verb(op: BinaryOp) -> &'static str {
 fn comparable_value(node: &Node) -> bool {
     matches!(
         node,
-        Node::Array(_) | Node::Struct(_) | Node::Enum(_) | Node::Option(_) | Node::Result(_, _)
+        Node::Array(_)
+            | Node::Struct(_)
+            | Node::Enum(_)
+            | Node::StructApp { .. }
+            | Node::EnumApp { .. }
+            | Node::Option(_)
+            | Node::Result(_, _)
     )
 }
 

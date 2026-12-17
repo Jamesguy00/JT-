@@ -5,7 +5,7 @@
 - [x] M0.1 — Tree-walk core: literals, operators, `let`, assignment, blocks, `if`, `while`, functions, `return`, `print`, name resolution, diagnostics, REPL.
 - [x] M0.2 — Static types and core data: `int`, `float`, `bool`, `str`, `unit`, arrays, function types, local inference, `for`, `break`, `continue`, string index/slice/interpolation, array literals and index assignment.
 - [x] M0.3 — Structs, enums, and pattern matching. `struct` fields and methods, `enum` payloads, `Option<T>`, `Result<T, E>`, exhaustive `match` with guards, and `?`.
-- [ ] M0.4 — Closures, generics, and modules.
+- [x] M0.4 — Closures, generics, and modules. Anonymous `fn` values capture by value, functions and algebraic types take type parameters, and `import` loads a file once and rejects cycles.
 - [ ] M0.5 — Standard library and real programs.
 - [ ] M0.6 — Bytecode VM and differential testing.
 - [ ] M0.7 — `fmt`, `check`, `test`, and a minimal LSP.
@@ -80,9 +80,20 @@ pattern = "_" | literal | ident | construct-pat | struct-pat
 
 `Option<T>` is `Some(T)` or `None`. `Result<T, E>` is `Ok(T)` or `Err(E)`. Those four constructors are built in. `?` unwraps `Some` or `Ok` and returns the `None` or `Err` from the enclosing function, which must return the same outer type and the same error type. `match` is exhaustive: an unguarded binding or `_` covers everything, and every enum variant must be covered by an unguarded pattern. A guard does not count as covering. Methods take `self` by value. Field assignment updates a struct the same way index assignment updates an array.
 
+## M0.4 additions
+
+```
+closure = "fn" "(" [param {"," param}] ")" ["->" type] block
+generic = ident "<" ident {"," ident} ">"
+import  = "import" string ";"
+```
+
+A closure is a value of function type. It copies every outer binding it reads. `return` inside a closure returns from the closure. `fn id<T>(x: T) -> T` and `struct Box<T>` / `enum List<T>` are generic. A use supplies or infers the type arguments. `import "other.jtm";` loads that file relative to the importer, runs it once, and publishes its names. Importing a file already on the load stack is `import cycle`.
+
 ## Known limitations
 
-- No closures, user-written generics, or multi-file modules (M0.4). `Option<T>` and `Result<T, E>` are the only generic types. A method is not itself a value.
+- A method is not itself a value. A named function is not a value either; wrap it in a closure to pass it.
+- Closures do not take their own type parameters.
 - The only built-in is `print` (M0.5).
 - The only backend is the tree-walk interpreter (M0.6).
 - There is no formatter, check-only mode, test runner, or language server (M0.7).

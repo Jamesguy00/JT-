@@ -47,6 +47,14 @@ fn runs_arithmetic_and_fibonacci() {
 }
 
 #[test]
+fn runs_import() {
+    let imported = jtminus(&["run", example("import.jtm").to_str().unwrap()], None);
+    assert!(imported.status.success(), "{}", text(&imported.stderr));
+    assert_eq!(text(&imported.stdout), "36\n");
+    assert!(text(&imported.stderr).is_empty());
+}
+
+#[test]
 fn runs_shapes() {
     let shapes = jtminus(&["run", example("shapes.jtm").to_str().unwrap()], None);
     assert!(shapes.status.success());

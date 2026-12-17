@@ -21,6 +21,7 @@ pub fn parse(source: &str) -> Result<Ast, SyntaxError> {
         ast: Ast::new(),
         pending_tail: None,
         known_types,
+        type_params: Vec::new(),
     }
     .parse_program()
 }
@@ -34,6 +35,8 @@ struct Parser<'a> {
     pending_tail: Option<ExprId>,
     /// Struct and enum names declared in this chunk, plus the names the scanner found.
     known_types: HashSet<String>,
+    /// Type parameters of the item currently being parsed.
+    type_params: Vec<String>,
 }
 
 impl<'a> Parser<'a> {
@@ -41,9 +44,17 @@ impl<'a> Parser<'a> {
         let mut functions = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut imports = Vec::new();
         let mut top_stmts = Vec::new();
         let mut tail = None;
         while !self.at(&TokenKind::Eof) {
+            if self.at(&TokenKind::Import) {
+                if tail.is_some() {
+                    return Err(self.error("expected `;` after expression"));
+                }
+                imports.push(self.parse_import()?);
+                continue;
+            }
             if self.at(&TokenKind::Fn) {
                 if tail.is_some() {
                     return Err(self.error("expected `;` after expression"));
@@ -86,6 +97,7 @@ impl<'a> Parser<'a> {
         self.ast.functions = functions;
         self.ast.structs = structs;
         self.ast.enums = enums;
+        self.ast.imports = imports;
         self.ast.top_stmts = top_stmts;
         self.ast.tail = tail;
         Ok(self.ast)
@@ -98,6 +110,66 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) => (name, name_token.span),
             _ => unreachable!("expect_ident returns an identifier"),
         };
+        let type_params = self.parse_type_params()?;
+        let saved = self.type_params.len();
+        self.type_params.extend(type_params.iter().cloned());
+        let parsed = self.parse_function_rest(start, name, name_span, type_params);
+        self.type_params.truncate(saved);
+        parsed
+    }
+
+    fn parse_import(&mut self) -> Result<crate::ast::Import, SyntaxError> {
+        let start = self.bump().span;
+        let token = self.bump();
+        let path = match token.kind {
+            TokenKind::Str(path) => path,
+            _ => {
+                return Err(SyntaxError::new(token.span, "expected a string path"));
+            }
+        };
+        self.expect(&TokenKind::Semicolon, "expected `;`")?;
+        Ok(crate::ast::Import {
+            path,
+            span: start.cover(self.previous_span()),
+        })
+    }
+
+    fn parse_type_params(&mut self) -> Result<Vec<String>, SyntaxError> {
+        if !self.at(&TokenKind::Lt) {
+            return Ok(Vec::new());
+        }
+        self.bump();
+        let mut names = Vec::new();
+        if !self.at(&TokenKind::Gt) {
+            loop {
+                let token = self.expect_ident("expected type parameter")?;
+                let (name, span) = ident_of(token)?;
+                if names.iter().any(|found| found == &name)
+                    || self.type_params.iter().any(|found| found == &name)
+                {
+                    return Err(SyntaxError::new(
+                        span,
+                        format!("duplicate type parameter `{name}`"),
+                    ));
+                }
+                names.push(name);
+                if self.eat(&TokenKind::Comma) {
+                    continue;
+                }
+                break;
+            }
+        }
+        self.expect(&TokenKind::Gt, "expected `>`")?;
+        Ok(names)
+    }
+
+    fn parse_function_rest(
+        &mut self,
+        start: Span,
+        name: String,
+        name_span: Span,
+        type_params: Vec<String>,
+    ) -> Result<Function, SyntaxError> {
         self.expect(&TokenKind::LParen, "expected `(`")?;
         let mut params = Vec::new();
         if !self.at(&TokenKind::RParen) {
@@ -120,6 +192,7 @@ impl<'a> Parser<'a> {
         Ok(Function {
             name,
             name_span,
+            type_params,
             params,
             ret,
             body,
@@ -179,7 +252,8 @@ impl<'a> Parser<'a> {
         let known = matches!(
             name.as_str(),
             "int" | "float" | "bool" | "str" | "unit" | "Option" | "Result"
-        ) || self.known_types.contains(&name);
+        ) || self.known_types.contains(&name)
+            || self.type_params.iter().any(|param| param == &name);
         if !known {
             return Err(SyntaxError::new(span, format!("unknown type `{name}`")));
         }
@@ -232,6 +306,9 @@ impl<'a> Parser<'a> {
         }
         if self.at(&TokenKind::Struct) || self.at(&TokenKind::Enum) {
             return Err(self.error("structs and enums must be at the top level"));
+        }
+        if self.at(&TokenKind::Import) {
+            return Err(self.error("imports must be at the top level"));
         }
         let expr = self.parse_expr(0)?;
         if self.eat(&TokenKind::Semicolon) {
@@ -514,6 +591,7 @@ impl<'a> Parser<'a> {
                 Ok(self.ast.push_expr(ExprKind::Ident(name), token.span))
             }
             TokenKind::Match => self.parse_match(),
+            TokenKind::Fn => self.parse_closure(),
             TokenKind::Minus => {
                 self.bump();
                 let expr = self.parse_expr_bp(PREFIX_BP, allow_range, allow_struct)?;
@@ -678,6 +756,9 @@ impl<'a> Parser<'a> {
         let start = self.bump().span;
         let name_token = self.expect_ident("expected struct name")?;
         let (name, name_span) = ident_of(name_token)?;
+        let type_params = self.parse_type_params()?;
+        let saved = self.type_params.len();
+        self.type_params.extend(type_params.iter().cloned());
         self.known_types.insert(name.clone());
         self.expect(&TokenKind::LBrace, "expected `{`")?;
         let mut fields = Vec::new();
@@ -697,9 +778,11 @@ impl<'a> Parser<'a> {
             return Err(self.error("expected `,`"));
         }
         let end = self.expect(&TokenKind::RBrace, "expected `}`")?.span;
+        self.type_params.truncate(saved);
         Ok(StructDecl {
             name,
             name_span,
+            type_params,
             fields,
             methods,
             span: start.cover(end),
@@ -770,6 +853,9 @@ impl<'a> Parser<'a> {
         let start = self.bump().span;
         let name_token = self.expect_ident("expected enum name")?;
         let (name, name_span) = ident_of(name_token)?;
+        let type_params = self.parse_type_params()?;
+        let saved = self.type_params.len();
+        self.type_params.extend(type_params.iter().cloned());
         self.known_types.insert(name.clone());
         self.expect(&TokenKind::LBrace, "expected `{`")?;
         let mut variants = Vec::new();
@@ -786,9 +872,11 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.expect(&TokenKind::RBrace, "expected `}`")?.span;
+        self.type_params.truncate(saved);
         Ok(EnumDecl {
             name,
             name_span,
+            type_params,
             variants,
             span: start.cover(end),
         })
@@ -817,6 +905,32 @@ impl<'a> Parser<'a> {
             span: span.cover(end),
             fields,
         })
+    }
+
+    fn parse_closure(&mut self) -> Result<ExprId, SyntaxError> {
+        let start = self.bump().span;
+        self.expect(&TokenKind::LParen, "expected `(`")?;
+        let mut params = Vec::new();
+        if !self.at(&TokenKind::RParen) {
+            loop {
+                params.push(self.parse_param()?);
+                if self.eat(&TokenKind::Comma) {
+                    continue;
+                }
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, "expected `)`")?;
+        let ret = if self.eat(&TokenKind::Arrow) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        let end = self.ast.expr(body).span;
+        Ok(self
+            .ast
+            .push_expr(ExprKind::Closure { params, ret, body }, start.cover(end)))
     }
 
     fn parse_field_access_expr(&mut self, target: ExprId) -> Result<ExprId, SyntaxError> {

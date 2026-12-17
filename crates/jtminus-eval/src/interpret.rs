@@ -44,6 +44,7 @@ impl Backend for TreeWalk {
     ) -> Result<Value, RuntimeError> {
         let mut vm = Vm {
             functions: &session.functions,
+            closures: &mut session.closures,
             structs: &chunk.structs,
             enums: &chunk.enums,
             top: &chunk.top,
@@ -78,6 +79,7 @@ enum Which {
     Top,
     Func(usize),
     Method { struct_index: usize, method: usize },
+    Closure(usize),
 }
 
 enum Step {
@@ -87,6 +89,7 @@ enum Step {
 
 struct Vm<'a> {
     functions: &'a [ResolvedFunction],
+    closures: &'a mut Vec<crate::ClosureData>,
     structs: &'a [StructDef],
     enums: &'a [EnumDef],
     top: &'a Hir,
@@ -293,6 +296,12 @@ impl Vm<'_> {
             } => self.method_call(which, receiver, struct_index, method, &args, span),
             ExprKind::Match { scrutinee, arms } => self.match_expr(which, scrutinee, &arms, span),
             ExprKind::Try(inner) => self.try_value(which, inner, span),
+            ExprKind::Closure {
+                body,
+                captures,
+                local_count,
+                ..
+            } => self.make_closure(which, body, &captures, local_count),
         }
     }
 
@@ -361,6 +370,15 @@ impl Vm<'_> {
                 Ok(Value::Unit)
             }
             Callee::Function(index) => self.call(index as usize, values, span),
+            Callee::Value(callee) => {
+                let callee = self.eval(which, callee)?;
+                let Value::Closure(index) = callee else {
+                    return Err(
+                        type_error(span, format!("cannot call {}", callee.type_name())).into(),
+                    );
+                };
+                self.call_closure(index as usize, values, span)
+            }
         }
     }
 
@@ -718,6 +736,67 @@ impl Vm<'_> {
                 struct_index,
                 method,
             } => &self.structs[struct_index].methods[method].hir,
+            Which::Closure(index) => &self.closures[index].hir,
+        }
+    }
+
+    fn make_closure(
+        &mut self,
+        which: Which,
+        body: ExprId,
+        captures: &[Place],
+        local_count: u32,
+    ) -> Result<Value, Early> {
+        let mut values = Vec::with_capacity(captures.len());
+        for place in captures {
+            values.push(self.get_place(*place));
+        }
+        let hir = self.active_hir(which).clone();
+        let index = self.closures.len() as u32;
+        self.closures.push(crate::ClosureData {
+            hir,
+            body,
+            local_count,
+            captures: values,
+        });
+        Ok(Value::Closure(index))
+    }
+
+    fn call_closure(&mut self, index: usize, args: Vec<Value>, span: Span) -> Result<Value, Early> {
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(RuntimeError {
+                span,
+                kind: RuntimeErrorKind::CallStackOverflow,
+            }
+            .into());
+        }
+        let local_count = self.closures[index].local_count as usize;
+        let body = self.closures[index].body;
+        let captures = self.closures[index].captures.clone();
+        let mut locals = vec![Value::Unit; local_count];
+        for (slot, value) in captures.into_iter().enumerate() {
+            if let Some(local) = locals.get_mut(slot) {
+                *local = value;
+            }
+        }
+        let first_arg = self.closures[index].captures.len();
+        for (slot, arg) in (first_arg..).zip(args) {
+            if let Some(local) = locals.get_mut(slot) {
+                *local = arg;
+            }
+        }
+        self.frames.push(locals);
+        let result = self.eval(Which::Closure(index), body);
+        self.frames.pop();
+        match result {
+            Ok(value) | Err(Early::Return(value)) => Ok(value),
+            Err(Early::Break(break_span)) => {
+                Err(outside_loop(break_span, "break outside of a loop").into())
+            }
+            Err(Early::Continue(continue_span)) => {
+                Err(outside_loop(continue_span, "continue outside of a loop").into())
+            }
+            Err(Early::Error(error)) => Err(Early::Error(error)),
         }
     }
 

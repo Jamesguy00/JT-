@@ -1,0 +1,8 @@
+fn id<T>(x: T) -> T { x }
+struct Box<T> {
+  value: T,
+  fn get(self) -> T { self.value }
+}
+print(id(7));
+let b = Box { value: 4 };
+print(b.get());

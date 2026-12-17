@@ -1,0 +1,2 @@
+import "math.jtm";
+print(square(6));

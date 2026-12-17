@@ -212,6 +212,12 @@ pub enum ExprKind {
         arms: Vec<MatchArm>,
     },
     Try(ExprId),
+    /// `fn (params) { ... }` in expression position. It captures by value.
+    Closure {
+        params: Vec<Param>,
+        ret: Option<TypeExpr>,
+        body: ExprId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,6 +279,7 @@ pub struct Method {
 pub struct StructDecl {
     pub name: String,
     pub name_span: Span,
+    pub type_params: Vec<String>,
     pub fields: Vec<FieldDecl>,
     pub methods: Vec<Method>,
     pub span: Span,
@@ -289,6 +296,7 @@ pub struct VariantDecl {
 pub struct EnumDecl {
     pub name: String,
     pub name_span: Span,
+    pub type_params: Vec<String>,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
 }
@@ -297,9 +305,16 @@ pub struct EnumDecl {
 pub struct Function {
     pub name: String,
     pub name_span: Span,
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: ExprId,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    pub path: String,
     pub span: Span,
 }
 
@@ -309,6 +324,7 @@ pub struct Ast {
     pub functions: Vec<Function>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub imports: Vec<Import>,
     pub stmts: Vec<Stmt>,
     pub exprs: Vec<Expr>,
     pub top_stmts: Vec<StmtId>,
@@ -321,6 +337,7 @@ impl Ast {
             functions: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
+            imports: Vec::new(),
             stmts: Vec::new(),
             exprs: Vec::new(),
             top_stmts: Vec::new(),
