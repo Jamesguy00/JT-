@@ -270,6 +270,14 @@ impl Vm<'_> {
                     None => Ok(Value::Unit),
                 }
             }
+            ExprKind::StructLit { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Try(_) => {
+                Err(type_error(span, "struct, enum, and match are not evaluated yet").into())
+            }
         }
     }
 
@@ -582,6 +590,9 @@ impl Vm<'_> {
                 self.set_place(place, root);
                 Ok(())
             }
+            LValue::Field { .. } => {
+                Err(type_error(span, "field assignment is not evaluated yet").into())
+            }
         }
     }
 
@@ -597,6 +608,9 @@ impl Vm<'_> {
                 let (place, mut path) = self.flatten_lvalue(which, target)?;
                 path.push(self.eval(which, *index)?);
                 Ok((place, path))
+            }
+            LValue::Field { .. } => {
+                Err(type_error(Span::new(0, 0), "field assignment is not evaluated yet").into())
             }
         }
     }

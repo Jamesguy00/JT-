@@ -14,8 +14,9 @@ mod hir;
 mod types;
 
 pub use hir::{
-    Callee, Expr, ExprId, ExprKind, Extern, Hir, InterpPart, LValue, Place, Stmt, StmtId, StmtKind,
-    Symbol, SymbolKind,
+    Adt, Callee, EnumDef, Expr, ExprId, ExprKind, Extern, FieldDef, Hir, InterpPart, LValue,
+    MatchArm, MethodDef, Pattern, Place, Stmt, StmtId, StmtKind, StructDef, Symbol, SymbolKind,
+    VariantDef,
 };
 pub use types::{typecheck, StaticChecker, Ty};
 
@@ -25,6 +26,10 @@ pub struct ResolveSeed {
     pub bindings: Vec<(String, Extern)>,
     pub global_count: u32,
     pub function_count: u32,
+    /// Definitions already in the session. New definitions are appended, and
+    /// HIR indexes are positions in this list followed by the new ones.
+    pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
 }
 
 /// The built-in `print` function, and nothing else.
@@ -33,6 +38,8 @@ pub fn builtin_seed() -> ResolveSeed {
         bindings: vec![("print".to_string(), Extern::Builtin { arity: 1 })],
         global_count: 0,
         function_count: 0,
+        structs: Vec::new(),
+        enums: Vec::new(),
     }
 }
 
@@ -44,6 +51,8 @@ pub struct ResolvedChunk {
     pub body: Vec<StmtId>,
     pub tail: Option<ExprId>,
     pub global_count: u32,
+    pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub new_bindings: Vec<(String, Extern)>,
     /// Functions and globals introduced by this chunk, in definition order.
     pub symbols: Vec<Symbol>,
@@ -77,6 +86,8 @@ pub fn resolve(ast: &Ast, seed: &ResolveSeed) -> Result<ResolvedChunk, Vec<Diagn
         body,
         tail,
         global_count: resolver.global_count,
+        structs: Vec::new(),
+        enums: Vec::new(),
         new_bindings: resolver.new_bindings,
         symbols: resolver.chunk_symbols,
     };
@@ -91,8 +102,17 @@ pub fn resolve(ast: &Ast, seed: &ResolveSeed) -> Result<ResolvedChunk, Vec<Diagn
 enum Binding {
     Global(u32),
     Local(u32),
-    Function { index: u32, arity: u32 },
-    Builtin { arity: u32 },
+    Function {
+        index: u32,
+        arity: u32,
+    },
+    Builtin {
+        arity: u32,
+    },
+    #[allow(dead_code)]
+    Struct(u32),
+    #[allow(dead_code)]
+    Enum(u32),
 }
 
 impl From<Extern> for Binding {
@@ -101,6 +121,8 @@ impl From<Extern> for Binding {
             Extern::Global(slot) => Binding::Global(slot),
             Extern::Function { index, arity } => Binding::Function { index, arity },
             Extern::Builtin { arity } => Binding::Builtin { arity },
+            Extern::Struct(index) => Binding::Struct(index),
+            Extern::Enum(index) => Binding::Enum(index),
         }
     }
 }
@@ -371,6 +393,17 @@ impl<'a> Resolver<'a> {
                 self.pop_scope();
                 ExprKind::Block { stmts, tail }
             }
+            jtminus_syntax::ExprKind::StructLit { .. }
+            | jtminus_syntax::ExprKind::Field { .. }
+            | jtminus_syntax::ExprKind::Construct { .. }
+            | jtminus_syntax::ExprKind::Match { .. }
+            | jtminus_syntax::ExprKind::Try(_) => {
+                self.error(
+                    span,
+                    "struct, enum, and match expressions are not resolved yet",
+                );
+                ExprKind::Int(0)
+            }
         };
         self.push_expr(kind, span)
     }
@@ -395,7 +428,9 @@ impl<'a> Resolver<'a> {
                 self.check_arity(&name, arity, argc, span);
                 Callee::Builtin
             }
-            Some(Binding::Global(_) | Binding::Local(_)) => {
+            Some(
+                Binding::Global(_) | Binding::Local(_) | Binding::Struct(_) | Binding::Enum(_),
+            ) => {
                 self.error(expr.span, format!("`{name}` is not a function"));
                 Callee::Builtin
             }
@@ -410,7 +445,12 @@ impl<'a> Resolver<'a> {
         match self.lookup(name) {
             Some(Binding::Global(slot)) => Place::Global(slot),
             Some(Binding::Local(slot)) => Place::Local(slot),
-            Some(Binding::Function { .. } | Binding::Builtin { .. }) => {
+            Some(
+                Binding::Function { .. }
+                | Binding::Builtin { .. }
+                | Binding::Struct(_)
+                | Binding::Enum(_),
+            ) => {
                 self.error(span, format!("cannot use `{name}` as a value"));
                 Place::Global(0)
             }
@@ -430,6 +470,10 @@ impl<'a> Resolver<'a> {
                 target: Box::new(self.resolve_lvalue(target)),
                 index: self.resolve_expr(*index),
             },
+            jtminus_syntax::AssignTarget::Field { .. } => {
+                self.error(Span::new(0, 0), "field assignment is not resolved yet");
+                LValue::Place(Place::Global(0))
+            }
         }
     }
 
@@ -437,7 +481,12 @@ impl<'a> Resolver<'a> {
         match self.lookup(name) {
             Some(Binding::Global(slot)) => Place::Global(slot),
             Some(Binding::Local(slot)) => Place::Local(slot),
-            Some(Binding::Function { .. } | Binding::Builtin { .. }) => {
+            Some(
+                Binding::Function { .. }
+                | Binding::Builtin { .. }
+                | Binding::Struct(_)
+                | Binding::Enum(_),
+            ) => {
                 self.error(span, format!("cannot assign to `{name}`"));
                 Place::Global(0)
             }
@@ -623,7 +672,10 @@ mod tests {
                     match symbol.kind {
                         SymbolKind::Function { .. } => self.functions += 1,
                         SymbolKind::Global(_) => self.globals += 1,
-                        SymbolKind::Local(_) | SymbolKind::Builtin { .. } => {}
+                        SymbolKind::Local(_)
+                        | SymbolKind::Builtin { .. }
+                        | SymbolKind::Struct(_)
+                        | SymbolKind::Enum(_) => {}
                     }
                 }
                 self.locals = chunk

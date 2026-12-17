@@ -17,11 +17,24 @@ pub enum Place {
     Local(u32),
 }
 
-/// Something assignment can update: a binding, or an index into one.
+/// Something assignment can update: a binding, an index, or a field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LValue {
     Place(Place),
     Index { target: Box<LValue>, index: ExprId },
+    Field { target: Box<LValue>, index: u32 },
+}
+
+/// Which algebraic type a constructor or pattern refers to.
+///
+/// `Option` variants are `Some` = 0 and `None` = 1.
+/// `Result` variants are `Ok` = 0 and `Err` = 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Adt {
+    Struct(u32),
+    Enum(u32),
+    Option,
+    Result,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +100,57 @@ pub enum ExprKind {
     Block {
         stmts: Vec<StmtId>,
         tail: Option<ExprId>,
+    },
+    /// Fields are in declaration order.
+    StructLit {
+        index: u32,
+        fields: Vec<ExprId>,
+    },
+    Field {
+        target: ExprId,
+        index: u32,
+    },
+    Construct {
+        adt: Adt,
+        variant: u32,
+        args: Vec<ExprId>,
+    },
+    MethodCall {
+        receiver: ExprId,
+        struct_index: u32,
+        method: u32,
+        args: Vec<ExprId>,
+    },
+    Match {
+        scrutinee: ExprId,
+        arms: Vec<MatchArm>,
+    },
+    Try(ExprId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pattern {
+    Wild,
+    Bind(Place),
+    LitInt(i64),
+    LitFloat(u64),
+    LitBool(bool),
+    LitStr(String),
+    Variant {
+        adt: Adt,
+        variant: u32,
+        fields: Vec<Pattern>,
+    },
+    Struct {
+        index: u32,
+        fields: Vec<(u32, Pattern)>,
     },
 }
 
@@ -155,6 +219,8 @@ pub enum SymbolKind {
     Local(u32),
     Function { index: u32, arity: u32 },
     Builtin { arity: u32 },
+    Struct(u32),
+    Enum(u32),
 }
 
 /// A name that already exists before this chunk is resolved.
@@ -163,4 +229,46 @@ pub enum Extern {
     Global(u32),
     Function { index: u32, arity: u32 },
     Builtin { arity: u32 },
+    Struct(u32),
+    Enum(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: jtminus_syntax::TypeExpr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodDef {
+    pub name: String,
+    /// Parameter types, not including the receiver.
+    pub params: Vec<Option<jtminus_syntax::TypeExpr>>,
+    pub ret: Option<jtminus_syntax::TypeExpr>,
+    pub has_self: bool,
+    pub local_count: u32,
+    pub hir: Hir,
+    pub body: ExprId,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<FieldDef>,
+    pub methods: Vec<MethodDef>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantDef {
+    pub name: String,
+    pub fields: Vec<jtminus_syntax::TypeExpr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumDef {
+    pub name: String,
+    pub variants: Vec<VariantDef>,
+    pub span: Span,
 }

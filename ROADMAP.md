@@ -61,6 +61,25 @@ atom      = float | "[" [expr {"," expr}] "]" | interpolated-string
 
 `for`, `break`, and `continue` apply to `while` and `for`. A `break` or `continue` outside a loop is a static error. Float literals have digits on both sides of the dot (`1.0`). `"...{expr}..."` is string interpolation; `{{` and `}}` are literal braces. Indexing a string yields a one-character string. Indexing or slicing an array yields an element or a new array. Only array indexes may be assigned.
 
+## M0.3 grammar
+
+```
+struct = "struct" ident "{" field {"," field} [","] method* "}"
+field = ident ":" type
+method = "fn" ident "(" ["self" {"," param}] ")" ["->" type] block
+enum = "enum" ident "{" variant {"," variant} [","] "}"
+variant = ident ["(" type {"," type} ")"]
+type += ident "<" type {"," type} ">"
+expr += "match" expr "{" arm* "}" | construct | struct-lit | postfix "." ident | postfix "?"
+arm = pattern ["if" expr] "=>" expr [","]
+construct = [ident "::"] ident ["(" expr {"," expr} ")"]
+struct-lit = ident "{" [field-init {"," field-init}] "}"
+field-init = ident [":" expr]
+pattern = "_" | literal | ident | construct-pat | struct-pat
+```
+
+`Option<T>` is `Some(T)` or `None`. `Result<T, E>` is `Ok(T)` or `Err(E)`. Those four constructors are built in. `?` unwraps `Some` or `Ok` and returns the `None` or `Err` from the enclosing function, which must return the same outer type and the same error type. `match` is exhaustive: an unguarded binding or `_` covers everything, and every enum variant must be covered by an unguarded pattern. A guard does not count as covering. Methods take `self` by value. Field assignment updates a struct the same way index assignment updates an array.
+
 ## Known limitations
 
 - No structs, enums, or `match` (M0.3).

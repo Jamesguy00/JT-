@@ -24,6 +24,10 @@ pub enum Ty {
     Array(Box<Ty>),
     Fun { params: Vec<Ty>, ret: Box<Ty> },
     Range,
+    Struct(u32),
+    Enum(u32),
+    Option(Box<Ty>),
+    Result(Box<Ty>, Box<Ty>),
     Error,
 }
 
@@ -68,6 +72,14 @@ enum Node {
         params: Vec<u32>,
         ret: u32,
     },
+    #[allow(dead_code)]
+    Struct(u32),
+    #[allow(dead_code)]
+    Enum(u32),
+    #[allow(dead_code)]
+    Option(u32),
+    #[allow(dead_code)]
+    Result(u32, u32),
 }
 
 #[derive(Clone)]
@@ -342,6 +354,24 @@ impl<'a> Cx<'a> {
                     self.render_depth(ret, depth - 1)
                 )
             }
+            Node::Struct(index) => self
+                .chunk
+                .structs
+                .get(index as usize)
+                .map(|def| def.name.clone())
+                .unwrap_or_else(|| "struct".to_string()),
+            Node::Enum(index) => self
+                .chunk
+                .enums
+                .get(index as usize)
+                .map(|def| def.name.clone())
+                .unwrap_or_else(|| "enum".to_string()),
+            Node::Option(inner) => format!("Option<{}>", self.render_depth(inner, depth - 1)),
+            Node::Result(ok, err) => format!(
+                "Result<{}, {}>",
+                self.render_depth(ok, depth - 1),
+                self.render_depth(err, depth - 1)
+            ),
         }
     }
 
@@ -430,6 +460,11 @@ impl<'a> Cx<'a> {
                 let params = params.iter().map(|ty| self.lower_type(ty, span)).collect();
                 let ret = self.lower_type(ret, span);
                 self.fun_ty(params, ret)
+            }
+            TypeExpr::App { name, args } => {
+                self.error(span, format!("unknown type `{name}`"));
+                let _ = args;
+                self.error
             }
         }
     }
@@ -604,6 +639,18 @@ impl<'a> Cx<'a> {
                     }
                     None => self.unit,
                 }
+            }
+            ExprKind::StructLit { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Try(_) => {
+                self.error(
+                    span,
+                    "struct, enum, and match expressions are not type-checked yet",
+                );
+                self.error
             }
         }
     }
@@ -1025,6 +1072,10 @@ impl<'a> Cx<'a> {
                         self.error
                     }
                 }
+            }
+            LValue::Field { .. } => {
+                self.error(span, "field assignment is not type-checked yet");
+                self.error
             }
         }
     }

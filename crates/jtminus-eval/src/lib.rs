@@ -32,6 +32,15 @@ pub enum Value {
         start: i64,
         end: i64,
     },
+    Struct {
+        name: String,
+        fields: Vec<(String, Value)>,
+    },
+    Enum {
+        name: String,
+        variant: String,
+        fields: Vec<Value>,
+    },
     Unit,
 }
 
@@ -44,6 +53,8 @@ impl Value {
             Value::Str(_) => "string",
             Value::Array(_) => "array",
             Value::Range { .. } => "range",
+            Value::Struct { .. } => "struct",
+            Value::Enum { .. } => "enum",
             Value::Unit => "unit",
         }
     }
@@ -67,6 +78,43 @@ impl std::fmt::Display for Value {
                 write!(formatter, "]")
             }
             Value::Range { start, end } => write!(formatter, "{start}..{end}"),
+            Value::Struct { name, fields } => {
+                write!(formatter, "{name} {{")?;
+                for (index, (field, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        write!(formatter, ",")?;
+                    }
+                    write!(formatter, " {field}: {value}")?;
+                }
+                if fields.is_empty() {
+                    write!(formatter, "}}")
+                } else {
+                    write!(formatter, " }}")
+                }
+            }
+            Value::Enum {
+                name,
+                variant,
+                fields,
+            } => {
+                let head = if name == "Option" || name == "Result" {
+                    variant.clone()
+                } else {
+                    format!("{name}::{variant}")
+                };
+                if fields.is_empty() {
+                    write!(formatter, "{head}")
+                } else {
+                    write!(formatter, "{head}(")?;
+                    for (index, field) in fields.iter().enumerate() {
+                        if index > 0 {
+                            write!(formatter, ", ")?;
+                        }
+                        write!(formatter, "{field}")?;
+                    }
+                    write!(formatter, ")")
+                }
+            }
             Value::Unit => write!(formatter, "()"),
         }
     }
@@ -181,6 +229,8 @@ impl Session {
                 .collect(),
             global_count: self.env.globals.len() as u32,
             function_count: self.env.functions.len() as u32,
+            structs: Vec::new(),
+            enums: Vec::new(),
         };
         let chunk = resolve(&ast, &seed).map_err(EvalError::Diagnostics)?;
         // A chunk that fails type checking is not executed.

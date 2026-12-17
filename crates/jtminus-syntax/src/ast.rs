@@ -37,6 +37,11 @@ pub enum BinaryOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeExpr {
     Named(String),
+    /// `Option<T>` or `Result<T, E>`. Only those two names take arguments in this milestone.
+    App {
+        name: String,
+        args: Vec<TypeExpr>,
+    },
     Array(Box<TypeExpr>),
     Fun {
         params: Vec<TypeExpr>,
@@ -67,6 +72,72 @@ pub enum AssignTarget {
         target: Box<AssignTarget>,
         index: ExprId,
     },
+    Field {
+        target: Box<AssignTarget>,
+        name: String,
+        name_span: Span,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldInit {
+    pub name: String,
+    pub span: Span,
+    pub value: ExprId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldPat {
+    pub name: String,
+    pub name_span: Span,
+    /// `None` is the shorthand `field`, which binds a variable of that name.
+    pub pattern: Option<Box<Pattern>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pattern {
+    Wild {
+        span: Span,
+    },
+    Bind {
+        name: String,
+        span: Span,
+    },
+    LitInt {
+        value: i64,
+        span: Span,
+    },
+    LitFloat {
+        bits: u64,
+        span: Span,
+    },
+    LitBool {
+        value: bool,
+        span: Span,
+    },
+    LitStr {
+        value: String,
+        span: Span,
+    },
+    Variant {
+        enum_name: Option<String>,
+        variant: String,
+        fields: Vec<Pattern>,
+        span: Span,
+    },
+    Struct {
+        name: String,
+        fields: Vec<FieldPat>,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +191,27 @@ pub enum ExprKind {
         stmts: Vec<StmtId>,
         tail: Option<ExprId>,
     },
+    StructLit {
+        name: String,
+        name_span: Span,
+        fields: Vec<FieldInit>,
+    },
+    Field {
+        target: ExprId,
+        name: String,
+        name_span: Span,
+    },
+    /// `Enum::Variant(args)`, or a bare `Some` / `None` / `Ok` / `Err`.
+    Construct {
+        enum_name: Option<String>,
+        variant: String,
+        args: Vec<ExprId>,
+    },
+    Match {
+        scrutinee: ExprId,
+        arms: Vec<MatchArm>,
+    },
+    Try(ExprId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +251,49 @@ pub enum StmtKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldDecl {
+    pub name: String,
+    pub span: Span,
+    pub ty: TypeExpr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Method {
+    pub name: String,
+    pub name_span: Span,
+    /// `self` is the receiver and is not included in `params`.
+    pub has_self: bool,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub body: ExprId,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<FieldDecl>,
+    pub methods: Vec<Method>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantDecl {
+    pub name: String,
+    pub span: Span,
+    pub fields: Vec<TypeExpr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
     pub name_span: Span,
@@ -172,6 +307,8 @@ pub struct Function {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ast {
     pub functions: Vec<Function>,
+    pub structs: Vec<StructDecl>,
+    pub enums: Vec<EnumDecl>,
     pub stmts: Vec<Stmt>,
     pub exprs: Vec<Expr>,
     pub top_stmts: Vec<StmtId>,
@@ -182,6 +319,8 @@ impl Ast {
     pub fn new() -> Self {
         Self {
             functions: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
             stmts: Vec::new(),
             exprs: Vec::new(),
             top_stmts: Vec::new(),
