@@ -1,6 +1,6 @@
 # Syntax proposal
 
-James asked for a surface that is JT-'s own: readable, able to grow into a full language, and not a dialect of Python, Rust, or another existing language. This document gives three directions. It does not change the compiler. The binary still runs today's syntax until one direction is chosen and the parser, formatter, examples, docs, and tests are moved over.
+James asked for a surface that is JT-'s own: readable, able to grow into a full language, and not a dialect of Python, Rust, or another existing language. This document gives three directions. On 17 December 2026 James chose **Seal**. The compiler, examples, and docs now use that spelling. Ribbon and Toggle stay here as the directions that were not chosen.
 
 The meanings stay as they are in `DECISIONS.md`: one integer, one float, copied values, traits when shared behaviour is needed, and no macros. Only the spelling changes. Arithmetic uses `+`, `-`, `*`, and `/` in all three directions, because those signs are the numbers themselves, not a borrowed keyword set.
 

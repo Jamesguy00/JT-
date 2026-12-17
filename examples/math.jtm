@@ -1,1 +1,3 @@
-fn square(n: int) -> int { n * n }
+task square (n: whole) whole.
+  n * n.
+.square

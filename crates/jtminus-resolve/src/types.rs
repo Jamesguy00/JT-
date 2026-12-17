@@ -517,23 +517,23 @@ impl<'a> Cx<'a> {
             return "...".to_string();
         }
         match self.node(ty) {
-            Node::Unbound => "?".to_string(),
+            Node::Unbound => "unknown".to_string(),
             Node::Num => "number".to_string(),
-            Node::Int => "int".to_string(),
-            Node::Float => "float".to_string(),
-            Node::Bool => "bool".to_string(),
-            Node::Str => "str".to_string(),
-            Node::Unit => "unit".to_string(),
+            Node::Int => "whole".to_string(),
+            Node::Float => "real".to_string(),
+            Node::Bool => "flag".to_string(),
+            Node::Str => "text".to_string(),
+            Node::Unit => "none".to_string(),
             Node::Range => "range".to_string(),
             Node::Error => "error".to_string(),
-            Node::Array(elem) => format!("[{}]", self.render_depth(elem, depth - 1)),
+            Node::Array(elem) => format!("list of {}", self.render_depth(elem, depth - 1)),
             Node::Fun { params, ret } => {
                 let mut parts = Vec::with_capacity(params.len());
                 for param in params {
                     parts.push(self.render_depth(param, depth - 1));
                 }
                 format!(
-                    "fn({}) -> {}",
+                    "task({}) {}",
                     parts.join(", "),
                     self.render_depth(ret, depth - 1)
                 )
@@ -553,7 +553,7 @@ impl<'a> Cx<'a> {
                     parts.push(self.render_depth(param, depth - 1));
                 }
                 format!(
-                    "fn<{names}>({}) -> {}",
+                    "task<{names}>({}) {}",
                     parts.join(", "),
                     self.render_depth(ret, depth - 1)
                 )
@@ -572,21 +572,21 @@ impl<'a> Cx<'a> {
                 .structs
                 .get(index as usize)
                 .map(|def| def.name.clone())
-                .unwrap_or_else(|| "struct".to_string()),
+                .unwrap_or_else(|| "form".to_string()),
             Node::Enum(index) => self
                 .chunk
                 .enums
                 .get(index as usize)
                 .map(|def| def.name.clone())
-                .unwrap_or_else(|| "enum".to_string()),
-            Node::Option(inner) => format!("Option<{}>", self.render_depth(inner, depth - 1)),
+                .unwrap_or_else(|| "choice".to_string()),
+            Node::Option(inner) => format!("maybe of {}", self.render_depth(inner, depth - 1)),
             Node::Result(ok, err) => format!(
-                "Result<{}, {}>",
+                "outcome of {}, {}",
                 self.render_depth(ok, depth - 1),
                 self.render_depth(err, depth - 1)
             ),
             Node::Map(key, value) => format!(
-                "Map<{}, {}>",
+                "table of {} to {}",
                 self.render_depth(key, depth - 1),
                 self.render_depth(value, depth - 1)
             ),
@@ -611,7 +611,11 @@ impl<'a> Cx<'a> {
             .iter()
             .map(|arg| self.render_depth(*arg, depth - 1))
             .collect();
-        format!("{name}<{}>", rendered.join(", "))
+        if rendered.is_empty() {
+            name
+        } else {
+            format!("{name} of {}", rendered.join(", "))
+        }
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
@@ -1230,7 +1234,7 @@ impl<'a> Cx<'a> {
         } else if pairs.is_empty() {
             self.error(
                 span,
-                "type error: an empty map needs a type, such as `Map<str, int>`",
+                "type error: an empty table needs a type, such as `table of text to whole`",
             );
             return self.error;
         } else {
@@ -1801,7 +1805,7 @@ impl<'a> Cx<'a> {
                     }
                     _ => {
                         let name = self.render(ty);
-                        self.error(span, format!("type error: cannot convert {name} to int"));
+                        self.error(span, format!("type error: cannot convert {name} to whole"));
                     }
                 }
                 self.int
@@ -2679,7 +2683,7 @@ impl<'a> Cx<'a> {
     fn try_expr(&mut self, inner: ExprId, span: Span) -> u32 {
         let inner_ty = self.eval_expr(inner, None);
         let Some(ret) = self.ret else {
-            self.error(span, "cannot use ? outside a function");
+            self.error(span, "cannot use `or back` outside a task");
             return self.error;
         };
         match self.node(inner_ty) {
@@ -2688,7 +2692,7 @@ impl<'a> Cx<'a> {
                     let found = self.render(ret);
                     self.error(
                         span,
-                        format!("cannot use ? in a function that returns {found}"),
+                        format!("cannot use `or back` in a task that returns {found}"),
                     );
                 }
                 value
@@ -2702,18 +2706,18 @@ impl<'a> Cx<'a> {
                     let found = self.render(ret);
                     self.error(
                         span,
-                        format!("cannot use ? in a function that returns {found}"),
+                        format!("cannot use `or back` in a task that returns {found}"),
                     );
                     value
                 }
             },
             Node::Unbound => {
-                self.error(span, "cannot use ? in a function that returns unit");
+                self.error(span, "cannot use `or back` in a task that returns none");
                 self.error
             }
             _ => {
                 let found = self.render(inner_ty);
-                self.error(span, format!("cannot use ? on {found}"));
+                self.error(span, format!("cannot use `or back` on {found}"));
                 self.error
             }
         }
@@ -2745,7 +2749,7 @@ impl<'a> Cx<'a> {
                         }
                     }
                 }
-                [(!some).then_some("Some"), (!none).then_some("None")]
+                [(!some).then_some("got"), (!none).then_some("miss")]
                     .into_iter()
                     .flatten()
                     .collect()
@@ -2768,7 +2772,7 @@ impl<'a> Cx<'a> {
                         }
                     }
                 }
-                [(!ok).then_some("Ok"), (!err).then_some("Err")]
+                [(!ok).then_some("done"), (!err).then_some("stuck")]
                     .into_iter()
                     .flatten()
                     .collect()

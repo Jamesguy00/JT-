@@ -1,15 +1,23 @@
-fn parse(s: str) -> Result<int, str> {
-  if s == "3" { Ok(3) } else { Err("no") }
-}
-fn double(s: str) -> Result<int, str> {
-  let n = parse(s)?;
-  Ok(n + n)
-}
-match double("3") {
-  Ok(n) => print(n),
-  Err(e) => print(e),
-}
-match double("x") {
-  Ok(n) => print(n),
-  Err(e) => print(e),
-}
+task parse (s: text) outcome of whole, text.
+  ask s == "3".
+    done of 3.
+  else.
+    stuck of "no".
+  .ask
+.parse
+task double (s: text) outcome of whole, text.
+  hold n = parse(s) or back.
+  done of n + n.
+.double
+pick double("3").
+  case done of n.
+    show n.
+  case stuck of e.
+    show e.
+.pick
+pick double("x").
+  case done of n.
+    show n.
+  case stuck of e.
+    show e.
+.pick

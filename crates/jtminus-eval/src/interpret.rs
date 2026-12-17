@@ -57,8 +57,8 @@ impl Backend for TreeWalk {
         };
         match vm.run(&chunk.body, chunk.tail) {
             Ok(value) | Err(Early::Return(value)) => Ok(value),
-            Err(Early::Break(span)) => Err(outside_loop(span, "break outside of a loop")),
-            Err(Early::Continue(span)) => Err(outside_loop(span, "continue outside of a loop")),
+            Err(Early::Break(span)) => Err(outside_loop(span, "leave outside of a loop")),
+            Err(Early::Continue(span)) => Err(outside_loop(span, "skip outside of a loop")),
             Err(Early::Error(error)) => Err(error),
         }
     }
@@ -92,8 +92,8 @@ impl TreeWalk {
         };
         match vm.call(index, Vec::new(), span) {
             Ok(value) | Err(Early::Return(value)) => Ok(value),
-            Err(Early::Break(span)) => Err(outside_loop(span, "break outside of a loop")),
-            Err(Early::Continue(span)) => Err(outside_loop(span, "continue outside of a loop")),
+            Err(Early::Break(span)) => Err(outside_loop(span, "leave outside of a loop")),
+            Err(Early::Continue(span)) => Err(outside_loop(span, "skip outside of a loop")),
             Err(Early::Error(error)) => Err(error),
         }
     }
@@ -473,10 +473,10 @@ impl Vm<'_> {
         match result {
             Ok(value) | Err(Early::Return(value)) => Ok(value),
             Err(Early::Break(break_span)) => {
-                Err(outside_loop(break_span, "break outside of a loop").into())
+                Err(outside_loop(break_span, "leave outside of a loop").into())
             }
             Err(Early::Continue(continue_span)) => {
-                Err(outside_loop(continue_span, "continue outside of a loop").into())
+                Err(outside_loop(continue_span, "skip outside of a loop").into())
             }
             Err(Early::Error(error)) => Err(Early::Error(error)),
         }
@@ -1061,9 +1061,11 @@ impl Vm<'_> {
                 }
                 .into()
             }),
-            Some(other) => {
-                Err(type_error(span, format!("cannot convert {} to int", other.type_name())).into())
-            }
+            Some(other) => Err(type_error(
+                span,
+                format!("cannot convert {} to whole", other.type_name()),
+            )
+            .into()),
             None => Err(type_error(span, "int needs a value").into()),
         }
     }
@@ -1158,10 +1160,10 @@ impl Vm<'_> {
         match result {
             Ok(value) | Err(Early::Return(value)) => Ok(value),
             Err(Early::Break(break_span)) => {
-                Err(outside_loop(break_span, "break outside of a loop").into())
+                Err(outside_loop(break_span, "leave outside of a loop").into())
             }
             Err(Early::Continue(continue_span)) => {
-                Err(outside_loop(continue_span, "continue outside of a loop").into())
+                Err(outside_loop(continue_span, "skip outside of a loop").into())
             }
             Err(Early::Error(error)) => Err(Early::Error(error)),
         }
@@ -1301,10 +1303,10 @@ impl Vm<'_> {
         match result {
             Ok(value) | Err(Early::Return(value)) => Ok(value),
             Err(Early::Break(break_span)) => {
-                Err(outside_loop(break_span, "break outside of a loop").into())
+                Err(outside_loop(break_span, "leave outside of a loop").into())
             }
             Err(Early::Continue(continue_span)) => {
-                Err(outside_loop(continue_span, "continue outside of a loop").into())
+                Err(outside_loop(continue_span, "skip outside of a loop").into())
             }
             Err(Early::Error(error)) => Err(Early::Error(error)),
         }
@@ -1361,10 +1363,10 @@ impl Vm<'_> {
         match result {
             Ok(value) | Err(Early::Return(value)) => Ok(value),
             Err(Early::Break(break_span)) => {
-                Err(outside_loop(break_span, "break outside of a loop").into())
+                Err(outside_loop(break_span, "leave outside of a loop").into())
             }
             Err(Early::Continue(continue_span)) => {
-                Err(outside_loop(continue_span, "continue outside of a loop").into())
+                Err(outside_loop(continue_span, "skip outside of a loop").into())
             }
             Err(Early::Error(error)) => Err(Early::Error(error)),
         }
@@ -1498,7 +1500,11 @@ impl Vm<'_> {
             Value::Enum { name, variant, .. } if name == "Result" && variant == "Err" => {
                 Err(Early::Return(value))
             }
-            other => Err(type_error(span, format!("cannot use ? on {}", other.type_name())).into()),
+            other => Err(type_error(
+                span,
+                format!("cannot use `or back` on {}", other.type_name()),
+            )
+            .into()),
         }
     }
 }

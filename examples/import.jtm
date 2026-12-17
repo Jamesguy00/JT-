@@ -1,2 +1,2 @@
-import "math.jtm";
-print(square(6));
+open "math.jtm".
+show square(6).

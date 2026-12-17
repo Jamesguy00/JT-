@@ -4,7 +4,7 @@ Choices that later work should not reopen. Each one follows the recommendation i
 
 ## Numbers
 
-There is one `int`, a 64-bit integer, and one `float`, a 64-bit float. Overflow of an `int` is a runtime error. Mixed arithmetic promotes the integer and yields a float. `int(value)` is the explicit conversion and truncates a float toward zero. `floor`, `ceil`, and `round` return `int`. `sqrt`, `pow`, `sin`, `cos`, `log`, and `exp` return `float`. `pi()` and `e()` are the constants. A float result that is not finite is a runtime error, so a program does not see `NaN` or infinity.
+There is one 64-bit integer and one 64-bit float. On the page they are `whole` and `real`. Overflow of a `whole` is a runtime error. Mixed arithmetic promotes the integer and yields a `real`. `whole(value)` is the explicit conversion and truncates a real toward zero. `floor`, `ceil`, and `round` return `whole`. `sqrt`, `pow`, `sin`, `cos`, `log`, and `exp` return `real`. `pi()` and `e()` are the constants. A real result that is not finite is a runtime error, so a program does not see `NaN` or infinity.
 
 ## Mutability and memory
 
@@ -16,11 +16,11 @@ The language has no macros and no attributes. A program says what it does in ord
 
 ## Values and collections
 
-A named function is a value of its function type. A generic function or a generic closure stays generic until a call or an expected `fn(...) -> R` type fixes the type parameters. `value.method` is that method with the receiver already bound. Built-ins such as `print` are not values.
+A named task is a value of its task type. A generic task or a generic closure stays generic until a call or an expected `task(...) R` type fixes the type parameters. `value's method` is that task with the receiver already bound. Built-ins such as `show` are not values.
 
-`<`, `<=`, `>`, and `>=` on strings use Unicode scalar order, the same order as Rust's `str`.
+`<`, `<=`, `>`, and `>=` on text use Unicode scalar order.
 
-A map literal is `map{ key: value, ... }`. Pairs stay in source order. A repeated key keeps its first position and takes the later value. `map{}` is empty and needs a type annotation. `for name in map` binds each key in that order. Values are read with `get`.
+A table literal is `table[key: value, ...]`. Pairs stay in source order. A repeated key keeps its first position and takes the later value. `table[]` is empty and needs a type annotation. `each name in table` binds each key in that order. Values are read with `get`.
 
 ## Imports
 
@@ -28,8 +28,8 @@ An import path is relative to the importing file. A path that names a file is th
 
 ## Surface syntax
 
-The spelling of the language is open. `docs/SYNTAX-PROPOSAL.md` gives three directions: Seal, Ribbon, and Toggle. The recommendation written there is Seal. It is not locked. Numbers, copying, and the lack of macros stay as written above, whichever spelling is chosen.
+On 17 December 2026 James chose **Seal**, the recommended direction in `docs/SYNTAX-PROPOSAL.md`. Ribbon and Toggle are not part of the language. A sentence ends with `.`. A block ends with `.name`, as in `.ask` or `.fib`. Comments start with `note`. Bindings use `hold` and `redo`. Tasks use `task` and `yield`. Conditions use `ask`. Loops use `repeat` and `each`, with `skip` and `leave`. Products are `form`s and sums are `choice`s. Matching is `pick` / `case`. Early return from `maybe` or `outcome` is `or back`. Fields use `'s`. Lists are `list[...]` and tables are `table[...]`. The flag values are `yes` and `no`. Types are `whole`, `real`, `flag`, `text`, `none`, `list of T`, `table of K to V`, `maybe of T`, and `outcome of T, E`. `shared` and `open ... sharing` are parsed. Export filtering is the modules work still on the roadmap. Numbers, copying, and the lack of macros stay as written above.
 
 ## Editor
 
-`jtminus lsp` completes names that are visible at the cursor and jumps to a definition in the same file. A name brought in from another file can be completed. Its definition is not in this buffer, so go to definition has no location for it.
+`jtminus lsp` completes names that are visible at the cursor, jumps to a definition in the same file, and highlights keywords, comments, strings, numbers, and calls. A name brought in from another file can be completed. Its definition is not in this buffer, so go to definition has no location for it.

@@ -1,16 +1,18 @@
-let parts = split(trim("  one,two,two  "), ",");
-print(join(parts, " "));
-print(contains("hello", "ell"));
-let counts = map();
-for word in parts {
-  match get(counts, word) {
-    Some(n) => {
-      counts = insert(counts, word, n + 1);
-    },
-    None => {
-      counts = insert(counts, word, 1);
-    },
-  }
-}
-print(get(counts, "two"));
-print(len(keys(counts)));
+hold parts = split(trim("  one,two,two  "), ",").
+show join(parts, " ").
+show contains("hello", "ell").
+hold counts: table of text to whole = table[].
+each word in parts.
+  pick get(counts, word).
+    case got of n.
+do.
+  redo counts = put(counts, word, n + 1).
+.do
+    case miss.
+do.
+  redo counts = put(counts, word, 1).
+.do
+  .pick
+.each
+show get(counts, "two").
+show len(keys(counts)).

@@ -1,27 +1,26 @@
-fn primes(limit: int) -> [int] {
-  let marks = [];
-  let i = 0;
-  while i < limit {
-    marks = push(marks, true);
-    i = i + 1;
-  }
-  let found = [];
-  let n = 2;
-  while n < limit {
-    if marks[n] {
-      found = push(found, n);
-      let m = n * n;
-      while m < limit {
-        marks[m] = false;
-        m = m + n;
-      }
-    }
-    n = n + 1;
-  }
-  found
-}
-
-let found = primes(30);
-print(len(found));
-print(found[0]);
-print(found[len(found) - 1]);
+task primes (limit: whole) list of whole.
+  hold marks = list[].
+  hold i = 0.
+  repeat while i < limit.
+    redo marks = push(marks, yes).
+    redo i = i + 1.
+  .repeat
+  hold found = list[].
+  hold n = 2.
+  repeat while n < limit.
+    ask marks[n].
+      redo found = push(found, n).
+      hold m = n * n.
+      repeat while m < limit.
+        redo marks[m] = no.
+        redo m = m + n.
+      .repeat
+    .ask
+    redo n = n + 1.
+  .repeat
+  found.
+.primes
+hold found = primes(30).
+show len(found).
+show found[0].
+show found[len(found) - 1].

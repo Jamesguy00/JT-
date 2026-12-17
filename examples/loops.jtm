@@ -1,18 +1,17 @@
-// Sum a range, skipping 2, then break a while at 3.
-let s = 0;
-for i in 0..4 {
-  if i == 2 {
-    continue;
-  }
-  s = s + i;
-}
-print(s);
-
-let n = 0;
-while true {
-  if n == 3 {
-    break;
-  }
-  n = n + 1;
-}
-print(n);
+note Sum a range, skipping 2, then break a while at 3.
+hold s = 0.
+each i in 0..4.
+  ask i == 2.
+    skip.
+  .ask
+  redo s = s + i.
+.each
+show s.
+hold n = 0.
+repeat while yes.
+  ask n == 3.
+    leave.
+  .ask
+  redo n = n + 1.
+.repeat
+show n.

@@ -286,6 +286,7 @@ pub struct StructDecl {
     pub type_params: Vec<String>,
     pub fields: Vec<FieldDecl>,
     pub methods: Vec<Method>,
+    pub shared: bool,
     pub span: Span,
 }
 
@@ -302,6 +303,7 @@ pub struct EnumDecl {
     pub name_span: Span,
     pub type_params: Vec<String>,
     pub variants: Vec<VariantDecl>,
+    pub shared: bool,
     pub span: Span,
 }
 
@@ -313,6 +315,7 @@ pub struct Function {
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: ExprId,
+    pub shared: bool,
     pub span: Span,
 }
 
@@ -320,6 +323,8 @@ pub struct Function {
 pub struct Import {
     pub path: String,
     pub span: Span,
+    /// `None` brings in every name the file defines. `Some` keeps only those names.
+    pub sharing: Option<Vec<String>>,
 }
 
 /// One parsed chunk: top-level functions plus a statement list.

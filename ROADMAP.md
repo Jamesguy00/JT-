@@ -9,15 +9,16 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] M0.3 — Structs, enums, and pattern matching. `struct` fields and methods, `enum` payloads, `Option<T>`, `Result<T, E>`, exhaustive `match` with guards, and `?`.
 - [x] M0.4 — Closures, generics, and modules. Anonymous `fn` values capture by value, functions and algebraic types take type parameters, and `import` loads a file once and rejects cycles.
 - [x] M0.5 — A first standard library. `len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` sit beside `print`. `examples/sieve.jtm` finds primes.
-- [x] Teaching errors. Every diagnostic keeps its reason and adds a `help:` line with one concrete fix. A type parameter is printed by its name, so `x + 1` inside `fn bad<T>(x: T)` says `cannot add T and int`.
+- [x] Teaching errors. Every diagnostic keeps its reason and adds a `help:` line with one concrete fix. A type parameter is printed by its name, so `x + 1` inside `task bad <T> (x: T)` says `cannot add T and whole`.
 - [x] Files. `read`, `write`, and `lines` return `Result`. A missing file is `Err`, which a program can `match`. `examples/files.jtm` reads `examples/math.jtm`.
 - [x] Strings and maps. `split`, `join`, `contains`, `trim`, and `Map<K, V>` with `map`, `insert`, `get`, and `keys`. `examples/words.jtm` counts words.
 - [x] Tooling commands. `jtminus check` type-checks a file and its imports without running them. `jtminus test` runs every `fn test_...()` and continues after a failure. `jtminus fmt` rewrites a file in a stable layout and keeps `//` comments. `examples/tests.jtm` is a small suite.
 - [x] Bytecode VM. `jtminus run`, the REPL, and `jtminus test` execute compiled bytecode. Differential tests compare it with the tree walk on every example and on the 64-frame limit.
 - [x] Language server. `jtminus lsp` speaks JSON-RPC on standard input. It publishes the diagnostics from `jtminus check`, including the `help:` line, and answers hover on an error.
 - [x] A hosted language. `examples/tiny.jtm` interprets numbers, `+ - * /`, parentheses, names, `let`, and `//` comments. Names are a `Map`. `examples/tiny_run.jtm` reads `examples/sample.tiny` and prints `64`. `jtminus test examples/tiny.jtm` runs the suite.
-- [x] Install without Rust. `install.sh` checks `SHA256SUMS` and installs to `/usr/local/bin` or `~/.local/bin`. A version tag builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64. `Formula/jtminus.rb` is the Homebrew tap. `jtminus --version`, `jtminus update`, and `jtminus uninstall` are commands. `LICENSE` is MIT. `.github/workflows/ci.yml` checks format, clippy, and tests on macOS and Linux.
-- [x] Everyday language. A function name and a method are values. A closure may take type parameters. Strings compare with `<`, `<=`, `>`, and `>=`. `map{ key: value }` is a literal, and `for` walks a map's keys. `import "pkg"` loads `pkg.jtm` or `pkg/mod.jtm`, and calls check imported parameter types. `jtminus lsp` completes names and jumps to definitions.
+- [x] Install without Rust. `install.sh` checks `SHA256SUMS` and installs to `/usr/local/bin` or `~/.local/bin`. A version tag builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64. `Formula/jtminus.rb` is the Homebrew tap. `jtminus --version`, `jtminus update`, and `jtminus uninstall` are commands. `LICENSE` is MIT. `.github/workflows/ci.yml` checks format, clippy, and tests on Linux, macOS, and Windows.
+- [x] Everyday language. A task name and a method are values. A closure may take type parameters. Text compares with `<`, `<=`, `>`, and `>=`. `table[key: value]` is a literal, and `each` walks a table's keys. `open "pkg"` loads `pkg.jtm` or `pkg/mod.jtm`, and calls check opened parameter types. `jtminus lsp` completes names, jumps to definitions, and highlights tokens.
+- [x] Seal, chosen on 17 December 2026. The surface is `task`, `hold`, `ask`, `each`, `form`, `choice`, `pick`, and `note`. `SPEC.md` describes that spelling. `shared` and `sharing` are parsed and not yet enforced.
 
 That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, and an installer. The JT- compiler itself is still the Rust code in this repository. macOS builds are not signed or notarized.
 
@@ -34,96 +35,52 @@ Work proceeds in this order. Each item should land with tests and an update to `
 ## Design decisions
 
 - The pipeline is parse, resolve names, type-check, then execute. `TypeChecker` is the type-checking seam. `Backend` is the execution seam: the tree-walk interpreter is the reference, and the bytecode VM matches it.
-- Names are resolved to slots before types are checked. Inference is local and monomorphic: unannotated `let` bindings and parameters take their type from the expressions that use them. `print` and `str` accept any type.
+- Names are resolved to slots before types are checked. Inference is local and monomorphic: unannotated `hold` bindings and parameters take their type from the expressions that use them. `show` and `text` accept any type.
 - Values are copied, including captures. The type checker does not track borrows or lifetimes. A named function and a bound method are values. A built-in is not.
 - Diagnostics carry a byte span, a source line with carets, and a `help:` sentence. Runtime failures stay structured (`division by zero`, overflow, index bounds, call-stack overflow, `assertion failed`, `invalid integer`) and use the same renderer.
 - Existing tests stay. A program that used to fail at run time with a type error fails at type-check time instead, and the test must still require that message and a span.
-- Integer ranges `start..end` exist so `for` has a useful iterator. They are exclusive at the end. Arrays and strings are also iterable.
+- Integer ranges `start..end` exist so `each` has a useful iterator. They are exclusive at the end. Lists and text are also iterable.
 - One operand of a numeric operator may be an integer when the other is a float. The integer is promoted and the result is a float. No other implicit conversions.
 - Call depth is 64 frames because the tree walk uses the native stack. A VM must enforce the same limit.
 - The standard library is part of the language. Programs should be able to handle files, strings, and maps without a helper written in another language.
-- `import` stays a path relative to the importing file until a library search path has a real need. Cycles are errors. A file runs once.
+- `open` stays a path relative to the opening file until a library search path has a real need. Cycles are errors. A file runs once.
 
-## Grammar summary (M0.1)
+## Grammar
 
-```
-program   = { function | statement } [expr]
-function  = "fn" ident "(" [ident {"," ident}] ")" block
-statement = "let" ident "=" expr ";"
-          | ident "=" expr ";"
-          | "while" expr block
-          | "return" expr ";"
-          | expr ";"
-block     = "{" { statement } [expr] "}"
-expr      = logical-or
-```
-
-Operators, literals, and `if` / `else` are specified in `SPEC.md`.
-
-## M0.2 additions
+The current grammar is Seal. `SPEC.md` is the full description. The shape a learner meets first:
 
 ```
-type      = "fn" "(" [type {"," type}] ")" "->" type
-          | "[" type "]"
-          | "int" | "float" | "bool" | "str" | "unit"
-          | "(" type ")"
-let       = "let" ident [":" type] "=" expr ";"
-function  = "fn" ident "(" [param {"," param}] ")" ["->" type] block
-param     = ident [":" type]
-statement = "for" ident "in" expr block
-          | "break" ";"
-          | "continue" ";"
-          | lvalue "=" expr ";"
-lvalue    = ident { "[" expr "]" }
-postfix   = expr "(" [expr {"," expr}] ")"
-          | expr "[" expr "]"
-          | expr "[" [expr] ".." [expr] "]"
-range     = expr ".." expr
-atom      = float | "[" [expr {"," expr}] "]" | interpolated-string
+program  = { task | form | choice | open } { sentence }
+task     = "task" name "(" [param {"," param}] ")" [type] "." body "." name
+hold     = "hold" name [":" type] "=" expr "."
+ask      = "ask" expr "." body [ "else" "." body ] ".ask"
+repeat   = "repeat" "while" expr "." body ".repeat"
+each     = "each" name "in" expr "." body ".each"
+form     = "form" name "." { "slot" name ":" type "." | method } "." name
+choice   = "choice" name "." { "arm" name [ "of" type ] "." } "." name
+pick     = "pick" expr "." { "case" pattern [ "when" expr ] "." body } ".pick"
+open     = "open" text [ "sharing" name {"," name} ] "."
+type     = "whole" | "real" | "flag" | "text" | "none"
+         | "list" "of" type | "table" "of" type "to" type
+         | "maybe" "of" type | "outcome" "of" type "," type
+         | "task" "(" [type {"," type}] ")" type
 ```
 
-`for`, `break`, and `continue` apply to `while` and `for`. A `break` or `continue` outside a loop is a static error. Float literals have digits on both sides of the dot (`1.0`). `"...{expr}..."` is string interpolation; `{{` and `}}` are literal braces. Indexing a string yields a one-character string. Indexing or slicing an array yields an element or a new array. Array indexes and struct fields may be assigned.
+`skip.` and `leave.` belong inside `repeat` and `each`. `yield` leaves a task. `or back` leaves a task early from `miss` or `stuck`. `show expr.` prints. Comments start with `note`.
 
-## M0.3 grammar
+`maybe of T` is `got of value` or `miss`. `outcome of T, E` is `done of value` or `stuck of value`. `pick` is exhaustive. A method takes `self` by value. `redo value's field = expr` updates a field.
 
-```
-struct = "struct" ident "{" field {"," field} [","] method* "}"
-field = ident ":" type
-method = "fn" ident "(" ["self" {"," param}] ")" ["->" type] block
-enum = "enum" ident "{" variant {"," variant} [","] "}"
-variant = ident ["(" type {"," type} ")"]
-type += ident "<" type {"," type} ">"
-expr += "match" expr "{" arm* "}" | construct | struct-lit | postfix "." ident | postfix "?"
-arm = pattern ["if" expr] "=>" expr [","]
-construct = [ident "::"] ident ["(" expr {"," expr} ")"]
-struct-lit = ident "{" [field-init {"," field-init}] "}"
-field-init = ident [":" expr]
-pattern = "_" | literal | ident | construct-pat | struct-pat
-```
+A closure is `task (params) type.` body `.task`. It copies every outer binding it reads. `task id <T> (x: T) T.` and `form Box <T>.` / `choice List <T>.` are generic. `open "other.jtm".` loads that file relative to the opener, runs it once, and publishes its names. Opening a file already on the load stack is `import cycle`.
 
-`Option<T>` is `Some(T)` or `None`. `Result<T, E>` is `Ok(T)` or `Err(E)`. Those four constructors are built in. `?` unwraps `Some` or `Ok` and returns the `None` or `Err` from the enclosing function, which must return the same outer type and the same error type. `match` is exhaustive: an unguarded binding or `_` covers everything, and every enum variant must be covered by an unguarded pattern. A guard does not count as covering. Methods take `self` by value. Field assignment updates a struct the same way index assignment updates an array.
-
-## M0.4 additions
-
-```
-closure = "fn" "(" [param {"," param}] ")" ["->" type] block
-generic = ident "<" ident {"," ident} ">"
-import  = "import" string ";"
-```
-
-A closure is a value of function type. It copies every outer binding it reads. `return` inside a closure returns from the closure. `fn id<T>(x: T) -> T` and `struct Box<T>` / `enum List<T>` are generic. A use supplies or infers the type arguments. `import "other.jtm";` loads that file relative to the importer, runs it once, and publishes its names. Importing a file already on the load stack is `import cycle`.
-
-## M0.5 standard library
-
-`len`, `abs`, `min`, `max`, `push`, `str`, `int`, and `assert` are built in next to `print`. `push` returns a new array. `int` truncates a float toward zero and parses a decimal string. `examples/sieve.jtm` builds the primes below 30 with those operations.
+`len`, `abs`, `min`, `max`, `push`, `text`, `whole`, and `assert` sit beside `show`. `push` returns a new list. `whole` truncates a real toward zero and parses decimal text. `examples/sieve.jtm` builds the primes below 30 with those operations.
 
 ## Known limitations
 
 These are the present gaps. The build order is in "Still to build".
 
-- There is no trait, iterator protocol, module visibility, or custom error type yet. `?` only unwraps `Option` and `Result`.
-- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` completes names and jumps to definitions in the same file. `jtminus fmt` keeps `//` comments that sit outside strings and reprints the rest in a stable layout.
-- A struct field is resolved from the value's known shape. Annotate a `let` when the value comes back from `Result`, as `examples/tiny.jtm` does with `let step: Step`.
+- There is no promise, iterator protocol, enforced module visibility, or custom error type yet. `or back` only unwraps `maybe` and `outcome`.
+- `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` completes names, jumps to definitions in the same file, and highlights Seal tokens. `jtminus fmt` keeps `note` comments that sit outside strings and reprints the rest in a stable layout.
+- A form field is resolved from the value's known shape. Annotate a `hold` when the value comes back from `outcome`, as `examples/tiny.jtm` does with `hold step: Step`.
 - The JT- compiler and virtual machine are the Rust crates. `examples/tiny.jtm` is a separate interpreter that those crates run.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.
 - The REPL prints `> ` before each read, including once more when input ends.

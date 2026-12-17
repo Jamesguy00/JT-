@@ -1,4 +1,4 @@
-// Index, interpolation, and a slice.
-print("ab"[1]);
-print("n={20 + 22}");
-print("hello"[1..4]);
+note Index, interpolation, and a slice.
+show "ab"[1].
+show "n={20 + 22}".
+show "hello"[1..4].

@@ -1,7 +1,7 @@
-let values = [3, -8, 5];
-print(len(values));
-print(min(values[0], values[1]));
-print(max(abs(values[1]), values[2]));
-print(str(len(values)) + " numbers");
-assert(int("3") == values[0]);
-print(int(-2.9));
+hold values = list[3, -8, 5].
+show len(values).
+show min(values[0], values[1]).
+show max(abs(values[1]), values[2]).
+show text(len(values)) + " numbers".
+assert(whole("3") == values[0]).
+show whole(-2.9).

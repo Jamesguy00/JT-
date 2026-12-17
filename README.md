@@ -13,7 +13,7 @@ curl -fsSL https://raw.githubusercontent.com/Jamesguy00/JT-/main/install.sh | sh
 Save this as `hello.jtm`:
 
 ```jtm
-print("hello");
+show "hello".
 ```
 
 Run it:
@@ -28,7 +28,7 @@ Start the REPL:
 jtminus
 ```
 
-The prompt is `> `. With no arguments, `jtminus` reads one entry at a time and prints a value that is not `()`.
+The prompt is `> `. With no arguments, `jtminus` reads one entry at a time and prints a value that is not `none`.
 
 Check the installed build:
 
@@ -66,25 +66,25 @@ cargo install --path crates/jtminus-cli
 
 That builds the `jtminus` binary and installs it with Cargo. Use it on a machine that has no published build, or before the first release tag exists.
 
-The one-line installer and Homebrew download assets from a GitHub Release. Those assets exist after this branch is on `main` and a version tag such as `v0.4.0` has been pushed. The tag starts `.github/workflows/release.yml`, which builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64, uploads the tarballs and `SHA256SUMS`, and records the checksums in `Formula/jtminus.rb` on `main`. `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` on macOS and Linux. This repository is MIT licensed. See `LICENSE`.
+The one-line installer and Homebrew download assets from a GitHub Release. Those assets exist after this branch is on `main` and a version tag such as `v0.4.0` has been pushed. The tag starts `.github/workflows/release.yml`, which builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64, uploads the tarballs and `SHA256SUMS`, and records the checksums in `Formula/jtminus.rb` on `main`. `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` on Linux, macOS, and Windows. This repository is MIT licensed. See `LICENSE`.
 
 `SPEC.md` describes what runs today. `ROADMAP.md` lists what is done and what is still to build.
 
 ## Goal
 
-- **Readable syntax.** Programs use `fn`, `let`, `if`, `for`, `struct`, and `match`. Types may be written down, and short programs can leave them to inference.
+- **Readable syntax.** Programs use Seal: `task`, `hold`, `ask`, `each`, `form`, and `pick`. A sentence ends with `.` and a block ends with `.name`. Types may be written down, and short programs can leave them to inference.
 - **Errors that teach.** A message names the line, says what went wrong, and suggests a concrete fix.
 - **A complete toolbox.** Types, functions, control flow, modules, error handling, collections, strings, file I/O, a standard library, a REPL, and commands for running files and tests.
 - **Check first, then run.** Type errors are reported before a program runs. Values are copied. The type checker tracks types, not borrows or lifetimes.
 
 ## What works today
 
-- Types: `int`, `float`, `bool`, `str`, `unit`, arrays, function types, structs, enums, `Option<T>`, `Result<T, E>`, and generic functions, structs, and enums.
-- Control flow: `if`, `while`, `for`, `break`, `continue`, exhaustive `match`, and `?`.
-- Functions, methods, and closures that capture by value. A function name and a bound method are values. A closure may take type parameters, as in `fn<T>(x: T) -> T { x }`.
-- `import "file.jtm";`, loaded once, with cycles rejected. A path without an extension also loads `name.jtm` or `name/mod.jtm`. Calls check the imported parameter types.
-- Built-ins: `print`, `len`, `abs`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `sin`, `cos`, `log`, `exp`, `pi`, `e`, `min`, `max`, `push`, `str`, `int`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `map`, `insert`, `get`, and `keys`. File failures are `Result` values. `Map<K, V>` keeps keys in insertion order. `map{ key: value }` writes one, and `for` walks its keys. Strings compare with `<`, `<=`, `>`, and `>=`.
-- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `fn test_...()` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics, answers a hover on an error, completes names in scope, and jumps to a definition.
+- Types: `whole`, `real`, `flag`, `text`, `none`, lists, task types, forms, choices, `maybe of T`, `outcome of T, E`, and generic tasks, forms, and choices.
+- Control flow: `ask`, `repeat`, `each`, `skip`, `leave`, exhaustive `pick`, and `or back`.
+- Tasks, methods, and closures that capture by value. A task name and a bound method are values. A closure may take type parameters, as in `task <T> (x: T) T.` ... `.task`.
+- `open "file.jtm".`, loaded once, with cycles rejected. A path without an extension also loads `name.jtm` or `name/mod.jtm`. Calls check the opened parameter types. `shared` and `sharing` are parsed. Filtering exports is still ahead.
+- Built-ins: `show`, `len`, `abs`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `sin`, `cos`, `log`, `exp`, `pi`, `e`, `min`, `max`, `push`, `text`, `whole`, `assert`, `read`, `write`, `lines`, `split`, `join`, `contains`, `trim`, `put`, `get`, and `keys`. File failures are `outcome` values. `table of K to V` keeps keys in insertion order. `table[key: value]` writes one, and `each` walks its keys. Text compares with `<`, `<=`, `>`, and `>=`.
+- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `task test_...` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics, answers a hover on an error, completes names in scope, jumps to a definition, and highlights Seal tokens.
 - A bytecode VM runs programs. It agrees with the tree-walk interpreter, including the 64-frame call limit.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 - `examples/tiny.jtm`, an interpreter for a small expression language, written in JT-. Names live in a map, source can come from a file, and `jtminus test examples/tiny.jtm` checks the suite. `jtminus run examples/tiny_run.jtm` prints `64`.
@@ -101,18 +101,18 @@ The next piece of work is the core language in `ROADMAP.md`.
 ## A first program
 
 ```jtm
-fn fib(n) {
-  if n <= 1 {
+task fib (n).
+  ask n <= 1.
     n
-  } else {
+  else.
     fib(n - 1) + fib(n - 2)
-  }
-}
+  .ask
+.fib
 
-print(fib(10));
+show fib(10).
 ```
 
-`examples/fibonacci.jtm` is that program. `examples/sieve.jtm` builds the primes below 30 with arrays, `push`, and `len`. `examples/shapes.jtm`, `examples/result.jtm`, and `examples/option.jtm` show structs, enums, and `?`. `examples/tiny.jtm` is a small language implemented in JT-, and `examples/sample.tiny` is a program in that language.
+`examples/fibonacci.jtm` is that program. `examples/sieve.jtm` builds the primes below 30 with lists, `push`, and `len`. `examples/shapes.jtm`, `examples/result.jtm`, and `examples/option.jtm` show forms, choices, and `or back`. `examples/tiny.jtm` is a small language implemented in JT-, and `examples/sample.tiny` is a program in that hosted language. The hosted language still uses its own `let` and `//`. JT- itself does not.
 
 ## Commands
 

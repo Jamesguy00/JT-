@@ -1,8 +1,12 @@
-fn id<T>(x: T) -> T { x }
-struct Box<T> {
-  value: T,
-  fn get(self) -> T { self.value }
-}
-print(id(7));
-let b = Box { value: 4 };
-print(b.get());
+task id <T> (x: T) T.
+  x.
+.id
+form Box <T>.
+  slot value: T.
+  task get (self) T.
+    self's value.
+  .get
+.Box
+show id(7).
+hold b = Box with value: 4.
+show b's get().

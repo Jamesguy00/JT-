@@ -1,7 +1,7 @@
-// Arithmetic, precedence, and parentheses.
-let a = 20;
-let b = 22;
-print(a + b);
-print(a + b * 2);
-print((a + b) * 2);
-print(10 % 3);
+note Arithmetic, precedence, and parentheses.
+hold a = 20.
+hold b = 22.
+show a + b.
+show a + b * 2.
+show (a + b) * 2.
+show 10 % 3.

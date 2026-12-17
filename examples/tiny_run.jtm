@@ -1,10 +1,13 @@
-// Run examples/sample.tiny and print the number it computes.
-import "tiny.jtm";
-
-match read("sample.tiny") {
-  Ok(text) => match eval_program(text) {
-    Ok(n) => print(n),
-    Err(message) => print(message),
-  },
-  Err(message) => print(message),
-}
+note Run examples/sample.tiny and print the number it computes.
+open "tiny.jtm".
+pick read("sample.tiny").
+  case done of text.
+pick eval_program(text).
+  case done of n.
+    show n.
+  case stuck of message.
+    show message.
+.pick
+  case stuck of message.
+    show message.
+.pick

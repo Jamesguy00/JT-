@@ -40,7 +40,7 @@ fn builtin(which: Builtin, arity: u32) -> Extern {
 pub fn builtin_seed() -> ResolveSeed {
     ResolveSeed {
         bindings: vec![
-            ("print".to_string(), builtin(Builtin::Print, 1)),
+            ("show".to_string(), builtin(Builtin::Print, 1)),
             ("len".to_string(), builtin(Builtin::Len, 1)),
             ("abs".to_string(), builtin(Builtin::Abs, 1)),
             ("floor".to_string(), builtin(Builtin::Floor, 1)),
@@ -57,8 +57,8 @@ pub fn builtin_seed() -> ResolveSeed {
             ("min".to_string(), builtin(Builtin::Min, 2)),
             ("max".to_string(), builtin(Builtin::Max, 2)),
             ("push".to_string(), builtin(Builtin::Push, 2)),
-            ("str".to_string(), builtin(Builtin::Str, 1)),
-            ("int".to_string(), builtin(Builtin::Int, 1)),
+            ("text".to_string(), builtin(Builtin::Str, 1)),
+            ("whole".to_string(), builtin(Builtin::Int, 1)),
             ("assert".to_string(), builtin(Builtin::Assert, 1)),
             ("read".to_string(), builtin(Builtin::Read, 1)),
             ("write".to_string(), builtin(Builtin::Write, 2)),
@@ -67,8 +67,7 @@ pub fn builtin_seed() -> ResolveSeed {
             ("join".to_string(), builtin(Builtin::Join, 2)),
             ("contains".to_string(), builtin(Builtin::Contains, 2)),
             ("trim".to_string(), builtin(Builtin::Trim, 1)),
-            ("map".to_string(), builtin(Builtin::MapNew, 0)),
-            ("insert".to_string(), builtin(Builtin::Insert, 3)),
+            ("put".to_string(), builtin(Builtin::Insert, 3)),
             ("get".to_string(), builtin(Builtin::Get, 2)),
             ("keys".to_string(), builtin(Builtin::Keys, 1)),
         ],
@@ -413,19 +412,19 @@ impl<'a> Resolver<'a> {
             }
             jtminus_syntax::StmtKind::Break => {
                 if self.loop_depth == 0 {
-                    self.error(span, "break outside of a loop");
+                    self.error(span, "leave outside of a loop");
                 }
                 StmtKind::Break
             }
             jtminus_syntax::StmtKind::Continue => {
                 if self.loop_depth == 0 {
-                    self.error(span, "continue outside of a loop");
+                    self.error(span, "skip outside of a loop");
                 }
                 StmtKind::Continue
             }
             jtminus_syntax::StmtKind::Return { value } => {
                 if !self.in_function {
-                    self.error(span, "return outside of a function");
+                    self.error(span, "yield outside of a task");
                 }
                 StmtKind::Return {
                     value: self.resolve_expr(value),
@@ -1271,7 +1270,7 @@ impl<'a> Resolver<'a> {
         } else {
             match variant {
                 "Some" => (Adt::Option, (0, 1)),
-                "None" => (Adt::Option, (1, 0)),
+                "miss" => (Adt::Option, (1, 0)),
                 "Ok" => (Adt::Result, (0, 1)),
                 "Err" => (Adt::Result, (1, 1)),
                 _ => {
@@ -1427,7 +1426,7 @@ impl<'a> Resolver<'a> {
         }
         match variant {
             "Some" => (Adt::Option, 0, 1),
-            "None" => (Adt::Option, 1, 0),
+            "miss" => (Adt::Option, 1, 0),
             "Ok" => (Adt::Result, 0, 1),
             "Err" => (Adt::Result, 1, 1),
             _ => {
@@ -1628,35 +1627,56 @@ mod tests {
 
     #[test]
     fn reports_an_undefined_variable() {
-        let diagnostics = resolve_source("print(nope);").unwrap_err();
+        let diagnostics = resolve_source("show nope.").unwrap_err();
         assert_eq!(messages(&diagnostics), vec!["undefined variable `nope`"]);
         assert!(diagnostics[0].span.start < diagnostics[0].span.end);
     }
 
     #[test]
     fn reports_a_duplicate_binding_in_the_same_scope() {
-        let diagnostics = resolve_source("let x = 1; let x = 2;").unwrap_err();
+        let diagnostics = resolve_source(
+            r#"hold x = 1.
+hold x = 2."#,
+        )
+        .unwrap_err();
         assert_eq!(messages(&diagnostics), vec!["duplicate binding `x`"]);
     }
 
     #[test]
     fn allows_shadowing_and_sees_the_outer_name_in_an_initializer() {
-        resolve_source("let x = 1; { let x = x + 1; }").unwrap();
-        let diagnostics = resolve_source("let x = x;").unwrap_err();
+        resolve_source(
+            r#"hold x = 1.
+do.
+  hold x = x + 1.
+.do"#,
+        )
+        .unwrap();
+        let diagnostics = resolve_source("hold x = x.").unwrap_err();
         assert_eq!(messages(&diagnostics), vec!["undefined variable `x`"]);
     }
 
     #[test]
     fn rejects_duplicate_parameters_and_a_return_outside_a_function() {
-        let diagnostics = resolve_source("fn f(a, a) { a }").unwrap_err();
+        let diagnostics = resolve_source(
+            r#"task f (a, a).
+  a
+.f"#,
+        )
+        .unwrap_err();
         assert!(messages(&diagnostics).contains(&"duplicate binding `a`"));
-        let diagnostics = resolve_source("return 1;").unwrap_err();
-        assert_eq!(messages(&diagnostics), vec!["return outside of a function"]);
+        let diagnostics = resolve_source("yield 1.").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["yield outside of a task"]);
     }
 
     #[test]
     fn type_checker_can_see_symbols_without_resolving_again() {
-        let chunk = resolve_source("fn id(n) { n } let x = id(1);").unwrap();
+        let chunk = resolve_source(
+            r#"task id (n).
+  n
+.id
+hold x = id(1)."#,
+        )
+        .unwrap();
         struct Count {
             functions: usize,
             globals: usize,
@@ -1710,18 +1730,18 @@ mod tests {
 
     #[test]
     fn type_error_for_int_plus_bool() {
-        let messages = type_messages("1 + true");
+        let messages = type_messages("1 + yes");
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
         assert!(messages
             .iter()
-            .any(|message| message.contains("cannot add int and bool")));
+            .any(|message| message.contains("cannot add whole and flag")));
     }
 
     #[test]
     fn annotation_mismatch_on_let() {
-        let chunk = resolve_source("let x: bool = 1;").unwrap();
+        let chunk = resolve_source("hold x: flag = 1.").unwrap();
         let diagnostics = typecheck(&chunk).unwrap_err();
         assert!(diagnostics
             .iter()
@@ -1731,34 +1751,106 @@ mod tests {
 
     #[test]
     fn break_and_continue_need_a_loop() {
-        let diagnostics = resolve_source("break;").unwrap_err();
-        assert_eq!(messages(&diagnostics), vec!["break outside of a loop"]);
-        let diagnostics = resolve_source("continue;").unwrap_err();
-        assert_eq!(messages(&diagnostics), vec!["continue outside of a loop"]);
-        resolve_source("while true { break; continue; }").unwrap();
-        resolve_source("for i in [1] { break; continue; }").unwrap();
-        resolve_source("while true { { break; } }").unwrap();
-        let diagnostics = resolve_source("fn f() { break; }").unwrap_err();
-        assert_eq!(messages(&diagnostics), vec!["break outside of a loop"]);
-        resolve_source("fn f() { while true { break; } }").unwrap();
-        let diagnostics = resolve_source("for i in { break; [1] } { }").unwrap_err();
-        assert_eq!(messages(&diagnostics), vec!["break outside of a loop"]);
-        resolve_source("while true { for i in { break; [1] } { } }").unwrap();
+        let diagnostics = resolve_source("leave.").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["leave outside of a loop"]);
+        let diagnostics = resolve_source("skip.").unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["skip outside of a loop"]);
+        resolve_source(
+            r#"repeat while yes.
+  leave.
+  skip.
+.repeat"#,
+        )
+        .unwrap();
+        resolve_source(
+            r#"each i in list[1].
+  leave.
+  skip.
+.each"#,
+        )
+        .unwrap();
+        resolve_source(
+            r#"repeat while yes.
+  do.
+    leave.
+  .do
+.repeat"#,
+        )
+        .unwrap();
+        let diagnostics = resolve_source(
+            r#"task f ().
+  leave.
+.f"#,
+        )
+        .unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["leave outside of a loop"]);
+        resolve_source(
+            r#"task f ().
+  repeat while yes.
+    leave.
+  .repeat
+.f"#,
+        )
+        .unwrap();
+        let diagnostics = resolve_source(
+            r#"each i in do.
+  leave.
+  list[1]
+.do.
+
+.each"#,
+        )
+        .unwrap_err();
+        assert_eq!(messages(&diagnostics), vec!["leave outside of a loop"]);
+        resolve_source(
+            r#"repeat while yes.
+  each i in do.
+  leave.
+  list[1]
+.do.
+
+  .each
+.repeat"#,
+        )
+        .unwrap();
     }
 
     #[test]
     fn infers_inc_as_int() {
-        let chunk = resolve_source("fn inc(n) { n + 1 }").unwrap();
+        let chunk = resolve_source(
+            r#"task inc (n).
+  n + 1
+.inc"#,
+        )
+        .unwrap();
         typecheck(&chunk).unwrap();
         let mut checker = StaticChecker;
         checker
-            .check(&resolve_source("fn inc(n) { n + 1 } inc(1) + 2").unwrap())
+            .check(
+                &resolve_source(
+                    r#"task inc (n).
+  n + 1
+.inc
+inc(1) + 2"#,
+                )
+                .unwrap(),
+            )
             .unwrap();
-        let messages = type_messages("fn inc(n) { n + 1 } inc(true)");
+        let messages = type_messages(
+            r#"task inc (n).
+  n + 1
+.inc
+inc(yes)"#,
+        );
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
-        let messages = type_messages("fn inc(n) { n + 1 } inc(1.0)");
+        let messages = type_messages(
+            r#"task inc (n).
+  n + 1
+.inc
+inc(1.0)"#,
+        );
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
@@ -1766,22 +1858,56 @@ mod tests {
 
     #[test]
     fn for_binding_is_scoped_and_reuses_one_slot() {
-        let diagnostics = resolve_source("for i in [1] { } i").unwrap_err();
+        let diagnostics = resolve_source(
+            r#"each i in list[1].
+
+.each
+i"#,
+        )
+        .unwrap_err();
         assert_eq!(messages(&diagnostics), vec!["undefined variable `i`"]);
-        typecheck(&resolve_source("let i = 1; for i in [i] { i + 1; }").unwrap()).unwrap();
-        let messages = type_messages("let i = 1; for i in i { }");
+        typecheck(
+            &resolve_source(
+                r#"hold i = 1.
+each i in list[i].
+  i + 1.
+.each"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let messages = type_messages(
+            r#"hold i = 1.
+each i in i.
+
+.each"#,
+        );
         assert!(messages
             .iter()
-            .any(|message| message.contains("cannot iterate int")));
-        let chunk =
-            resolve_source("fn f(xs: [int]) { for i in xs { i; } for i in xs { i; } }").unwrap();
+            .any(|message| message.contains("cannot iterate whole")));
+        let chunk = resolve_source(
+            r#"task f (xs: list of whole).
+  each i in xs.
+    i.
+  .each
+  each i in xs.
+    i.
+  .each
+.f"#,
+        )
+        .unwrap();
         assert_eq!(chunk.functions[0].local_count, 3);
         assert!(chunk.new_bindings.iter().all(|(name, _)| name != "i"));
     }
 
     #[test]
     fn stores_parameter_and_return_types() {
-        let chunk = resolve_source("fn f(n: int) -> bool { n == 1 }").unwrap();
+        let chunk = resolve_source(
+            r#"task f (n: whole) flag.
+  n == 1
+.f"#,
+        )
+        .unwrap();
         assert_eq!(
             chunk.functions[0].param_tys,
             vec![Some(jtminus_syntax::TypeExpr::Named("int".to_string()))]
@@ -1790,14 +1916,23 @@ mod tests {
             chunk.functions[0].ret_ty,
             Some(jtminus_syntax::TypeExpr::Named("bool".to_string()))
         );
-        let plain = resolve_source("fn id(n) { n }").unwrap();
+        let plain = resolve_source(
+            r#"task id (n).
+  n
+.id"#,
+        )
+        .unwrap();
         assert_eq!(plain.functions[0].param_tys, vec![None]);
         assert!(plain.functions[0].ret_ty.is_none());
     }
 
     #[test]
     fn lowers_index_assignment() {
-        let chunk = resolve_source("let a = [1]; a[0] = 2;").unwrap();
+        let chunk = resolve_source(
+            r#"hold a = list[1].
+redo a[0] = 2."#,
+        )
+        .unwrap();
         match &chunk.top.stmt(chunk.body[1]).kind {
             StmtKind::Assign {
                 target: LValue::Index { target, .. },
@@ -1808,37 +1943,77 @@ mod tests {
             other => panic!("expected index assignment, got {other:?}"),
         }
         typecheck(&chunk).unwrap();
-        let messages = type_messages("let a = [1]; a[0] = true;");
+        let messages = type_messages(
+            r#"hold a = list[1].
+redo a[0] = yes."#,
+        );
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
-        let messages = type_messages("let s = \"ab\"; s[0] = \"x\";");
+        let messages = type_messages(
+            r#"hold s = "ab".
+redo s[0] = "x"."#,
+        );
         assert!(messages
             .iter()
-            .any(|message| message.contains("cannot assign to index of str")));
+            .any(|message| message.contains("cannot assign to index of text")));
     }
 
     #[test]
     fn checks_arrays_slices_ranges_and_templates() {
-        typecheck(&resolve_source("let x: [int] = [];").unwrap()).unwrap();
-        let messages = type_messages("let x = [];");
+        typecheck(&resolve_source("hold x: list of whole = list[].").unwrap()).unwrap();
+        let messages = type_messages("hold x = list[].");
         assert!(messages
             .iter()
             .any(|message| message == "cannot infer element type"));
-        let messages = type_messages("[1, true]");
+        let messages = type_messages("list[1, yes]");
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
-        typecheck(&resolve_source("let a = [1, 2, 3]; a[1..2][0] + a[0]").unwrap()).unwrap();
-        typecheck(&resolve_source("let s = \"hi\"; s[0] + s[1..]").unwrap()).unwrap();
-        typecheck(&resolve_source("for i in 0..10 { i + 1; }").unwrap()).unwrap();
-        let messages = type_messages("for x in true { }");
+        typecheck(
+            &resolve_source(
+                r#"hold a = list[1, 2, 3].
+a[1..2][0] + a[0]"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        typecheck(
+            &resolve_source(
+                r#"hold s = "hi".
+s[0] + s[1..]"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        typecheck(
+            &resolve_source(
+                r#"each i in 0..10.
+  i + 1.
+.each"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let messages = type_messages(
+            r#"each x in yes.
+
+.each"#,
+        );
         assert!(messages
             .iter()
-            .any(|message| message.contains("type error: cannot iterate bool")));
-        typecheck(&resolve_source("for c in \"ab\" { c + \"!\"; }").unwrap()).unwrap();
+            .any(|message| message.contains("type error: cannot iterate flag")));
+        typecheck(
+            &resolve_source(
+                r#"each c in "ab".
+  c + "!".
+.each"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
         typecheck(&resolve_source("\"a{1 + 2}b\"").unwrap()).unwrap();
-        let messages = type_messages("\"a{[]}b\"");
+        let messages = type_messages("\"a{list[]}b\"");
         assert!(messages
             .iter()
             .any(|message| message == "cannot infer element type"));
@@ -1879,8 +2054,8 @@ mod tests {
     #[test]
     fn numeric_promotion_and_rejected_mixes() {
         typecheck(&resolve_source("1 + 2.0").unwrap()).unwrap();
-        typecheck(&resolve_source("let x: float = 1.5 + 2;").unwrap()).unwrap();
-        let messages = type_messages("let x: float = 1;");
+        typecheck(&resolve_source("hold x: real = 1.5 + 2.").unwrap()).unwrap();
+        let messages = type_messages("hold x: real = 1.");
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
@@ -1892,26 +2067,103 @@ mod tests {
         let messages = type_messages("1 == 1.0");
         assert!(messages
             .iter()
-            .any(|message| message.contains("cannot compare int and float")));
-        let messages = type_messages("fn f(n) { n + 1.0 } f(1) + f(1.0)");
+            .any(|message| message.contains("cannot compare whole and real")));
+        let messages = type_messages(
+            r#"task f (n).
+  n + 1.0
+.f
+f(1) + f(1.0)"#,
+        );
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
-        typecheck(&resolve_source("fn f(n) { n + 1.0 } f(1)").unwrap()).unwrap();
-        typecheck(&resolve_source("fn f(n) { n + 1.0 } f(1.0)").unwrap()).unwrap();
-        let messages = type_messages("fn f(n) { n + 1.0 } f(true)");
+        typecheck(
+            &resolve_source(
+                r#"task f (n).
+  n + 1.0
+.f
+f(1)"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        typecheck(
+            &resolve_source(
+                r#"task f (n).
+  n + 1.0
+.f
+f(1.0)"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let messages = type_messages(
+            r#"task f (n).
+  n + 1.0
+.f
+f(yes)"#,
+        );
         assert!(messages
             .iter()
             .any(|message| message.contains("type error")));
-        typecheck(&resolve_source("fn id(x) { x } id(1) + 2").unwrap()).unwrap();
-        typecheck(&resolve_source("fn early() { return 7; 1 } early()").unwrap()).unwrap();
-        typecheck(&resolve_source("fn f() { return 1; } f() + 2").unwrap()).unwrap();
-        typecheck(&resolve_source("fn f(c) { if c { return 1; } else { 2 } } f(true)").unwrap())
-            .unwrap();
-        assert!(type_messages("fn f() -> int { }")
-            .iter()
-            .any(|message| message.contains("type error")));
-        let messages = type_messages("fn id(x) { x } id([])");
+        typecheck(
+            &resolve_source(
+                r#"task id (x).
+  x
+.id
+id(1) + 2"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        typecheck(
+            &resolve_source(
+                r#"task early ().
+  yield 7.
+  1
+.early
+early()"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        typecheck(
+            &resolve_source(
+                r#"task f ().
+  yield 1.
+.f
+f() + 2"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        typecheck(
+            &resolve_source(
+                r#"task f (c).
+  ask c.
+    yield 1.
+  else.
+    2
+  .ask
+.f
+f(yes)"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(type_messages(
+            r#"task f () whole.
+
+.f"#
+        )
+        .iter()
+        .any(|message| message.contains("type error")));
+        let messages = type_messages(
+            r#"task id (x).
+  x
+.id
+id(list[])"#,
+        );
         assert!(messages
             .iter()
             .any(|message| message == "cannot infer element type"));
@@ -1919,18 +2171,34 @@ mod tests {
 
     #[test]
     fn match_must_be_exhaustive_and_try_needs_result() {
-        let messages =
-            type_messages("fn f(v: Option<int>) -> int { match v { Some(n) => n, } } f(Some(1))");
+        let messages = type_messages(
+            r#"task f (v: maybe of whole) whole.
+  pick v.
+    case got of n.
+      n.
+  .pick
+.f
+f(got of 1)"#,
+        );
         assert!(messages
             .iter()
-            .any(|message| message.contains("missing variant None")));
-        let messages = type_messages("fn f(n: int) -> int { n? }");
+            .any(|message| message.contains("missing variant miss")));
+        let messages = type_messages(
+            r#"task f (n: whole) whole.
+  n or back
+.f"#,
+        );
         assert!(messages
             .iter()
-            .any(|message| message.contains("cannot use ?")));
+            .any(|message| message.contains("cannot use `or back`")));
         typecheck(
-            &resolve_source("fn f(v: Result<int, str>) -> Result<int, str> { let n = v?; Ok(n) }")
-                .unwrap(),
+            &resolve_source(
+                r#"task f (v: outcome of whole, text) outcome of whole, text.
+  hold n = v or back.
+  done of n
+.f"#,
+            )
+            .unwrap(),
         )
         .unwrap();
     }

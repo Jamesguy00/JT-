@@ -1,295 +1,286 @@
-// A small expression language, written in JT-.
-//
-// A program is numbers, the operators + - * /, parentheses, names, and
-// `let name = expr`. `//` comments are skipped. `eval_program` returns
-// `Ok(n)` or `Err(message)`. `examples/tiny_run.jtm` reads
-// `examples/sample.tiny` and prints the number it computes.
-
-struct Step {
-  value: int,
-  at: int,
-}
-
-struct Word {
-  text: str,
-  at: int,
-}
-
-fn is_digit(ch: str) -> bool {
-  contains("0123456789", ch)
-}
-
-fn is_letter(ch: str) -> bool {
-  contains("abcdefghijklmnopqrstuvwxyz", ch) || contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch) || ch == "_"
-}
-
-fn digit(ch: str) -> int {
-  let digits = "0123456789";
-  let i = 0;
-  while i < len(digits) {
-    if digits[i] == ch {
-      return i;
-    }
-    i = i + 1;
-  }
-  0
-}
-
-// Move past spaces and `//` comments. The returned index is the next
-// character that matters, or the end of the text.
-fn skip(text: str, at: int) -> int {
-  let i = at;
-  while i < len(text) {
-    let ch = text[i];
-    if ch == " " || ch == "\n" || ch == "\t" {
-      i = i + 1;
-    } else if ch == "/" && i + 1 < len(text) && text[i + 1] == "/" {
-      i = i + 2;
-      while i < len(text) && text[i] != "\n" {
-        i = i + 1;
-      }
-    } else {
-      break;
-    }
-  }
-  i
-}
-
-fn read_number(text: str, at: int) -> Result<Step, str> {
-  if at >= len(text) || !is_digit(text[at]) {
-    return Err("expected a number");
-  }
-  let n = 0;
-  let i = at;
-  while i < len(text) && is_digit(text[i]) {
-    n = n * 10 + digit(text[i]);
-    i = i + 1;
-  }
-  Ok(Step { value: n, at: i })
-}
-
-fn read_name(text: str, at: int) -> Result<Word, str> {
-  if at >= len(text) || !is_letter(text[at]) {
-    return Err("expected a name");
-  }
-  let i = at;
-  while i < len(text) && (is_letter(text[i]) || is_digit(text[i])) {
-    i = i + 1;
-  }
-  Ok(Word { text: text[at..i], at: i })
-}
-
-fn starts_let(text: str, at: int) -> bool {
-  if at + 3 > len(text) {
-    false
-  } else if text[at] == "l" && text[at + 1] == "e" && text[at + 2] == "t" {
-    if at + 3 == len(text) {
-      true
-    } else {
-      !is_letter(text[at + 3]) && !is_digit(text[at + 3])
-    }
-  } else {
-    false
-  }
-}
-
-fn parse_primary(text: str, at: int, env: Map<str, int>) -> Result<Step, str> {
-  let i = skip(text, at);
-  if i >= len(text) {
-    Err("expected a value")
-  } else if is_digit(text[i]) {
-    read_number(text, i)
-  } else if text[i] == "(" {
-    let inner: Step = parse_expr(text, i + 1, env)?;
-    let j = skip(text, inner.at);
-    if j >= len(text) || text[j] != ")" {
-      Err("expected )")
-    } else {
-      Ok(Step { value: inner.value, at: j + 1 })
-    }
-  } else if is_letter(text[i]) {
-    let word: Word = read_name(text, i)?;
-    match get(env, word.text) {
-      Some(n) => Ok(Step { value: n, at: word.at }),
-      None => Err("unknown name"),
-    }
-  } else {
-    Err("expected a value")
-  }
-}
-
-fn parse_unary(text: str, at: int, env: Map<str, int>) -> Result<Step, str> {
-  let i = skip(text, at);
-  if i < len(text) && text[i] == "-" {
-    let inner: Step = parse_unary(text, i + 1, env)?;
-    Ok(Step { value: 0 - inner.value, at: inner.at })
-  } else {
-    parse_primary(text, i, env)
-  }
-}
-
-fn parse_term(text: str, at: int, env: Map<str, int>) -> Result<Step, str> {
-  let step: Step = parse_unary(text, at, env)?;
-  let value = step.value;
-  let i = step.at;
-  while true {
-    i = skip(text, i);
-    if i < len(text) && (text[i] == "*" || text[i] == "/") {
-      let op = text[i];
-      let next: Step = parse_unary(text, i + 1, env)?;
-      if op == "/" {
-        if next.value == 0 {
-          return Err("division by zero");
-        }
-        value = value / next.value;
-      } else {
-        value = value * next.value;
-      }
-      i = next.at;
-    } else {
-      break;
-    }
-  }
-  Ok(Step { value: value, at: i })
-}
-
-fn parse_expr(text: str, at: int, env: Map<str, int>) -> Result<Step, str> {
-  let step: Step = parse_term(text, at, env)?;
-  let value = step.value;
-  let i = step.at;
-  while true {
-    i = skip(text, i);
-    if i < len(text) && (text[i] == "+" || text[i] == "-") {
-      let op = text[i];
-      let next: Step = parse_term(text, i + 1, env)?;
-      if op == "+" {
-        value = value + next.value;
-      } else {
-        value = value - next.value;
-      }
-      i = next.at;
-    } else {
-      break;
-    }
-  }
-  Ok(Step { value: value, at: i })
-}
-
-// Run every line. `let` stores a name in the map. A bare expression becomes
-// the result. The value of the program is the last one.
-fn eval_program(text: str) -> Result<int, str> {
-  let env: Map<str, int> = map();
-  let i = 0;
-  let value = 0;
-  let seen = false;
-  while true {
-    i = skip(text, i);
-    if i >= len(text) {
-      break;
-    }
-    if starts_let(text, i) {
-      i = i + 3;
-      i = skip(text, i);
-      let word: Word = read_name(text, i)?;
-      i = skip(text, word.at);
-      if i >= len(text) || text[i] != "=" {
-        return Err("expected =");
-      }
-      let expr: Step = parse_expr(text, i + 1, env)?;
-      env = insert(env, word.text, expr.value);
-      i = expr.at;
-      value = expr.value;
-      seen = true;
-    } else {
-      let expr: Step = parse_expr(text, i, env)?;
-      i = expr.at;
-      value = expr.value;
-      seen = true;
-    }
-  }
-  if seen {
-    Ok(value)
-  } else {
-    Err("empty program")
-  }
-}
-
-fn must(text: str) -> int {
-  match eval_program(text) {
-    Ok(n) => n,
-    Err(e) => {
-      print(e);
-      0 - 1
-    },
-  }
-}
-
-fn test_arith() {
-  assert(must("1 + 2 * 3") == 7);
-}
-
-fn test_paren() {
-  assert(must("(1 + 2) * 3") == 9);
-}
-
-fn test_spaces() {
-  assert(must("( 1 + 2 ) * 3") == 9);
-}
-
-fn test_neg() {
-  assert(must("-5 + 2") == 0 - 3);
-}
-
-fn test_div() {
-  assert(must("8 / 3") == 2);
-}
-
-fn test_div_zero() {
-  match eval_program("1 / 0") {
-    Ok(_) => assert(false),
-    Err(e) => assert(contains(e, "zero")),
-  }
-}
-
-fn test_let() {
-  assert(must("let x = 4\nx * x") == 16);
-}
-
-fn test_rebind() {
-  assert(must("let x = 1\nlet x = x + 2\nx") == 3);
-}
-
-fn test_unknown() {
-  match eval_program("nope") {
-    Ok(_) => assert(false),
-    Err(e) => assert(contains(e, "unknown")),
-  }
-}
-
-fn test_comment() {
-  assert(must("// hi\n1 + 1") == 2);
-}
-
-fn test_empty() {
-  match eval_program("   \n  // only a comment\n") {
-    Ok(_) => assert(false),
-    Err(e) => assert(contains(e, "empty")),
-  }
-}
-
-fn test_missing_paren() {
-  match eval_program("(1 + 2") {
-    Ok(_) => assert(false),
-    Err(e) => assert(contains(e, ")")),
-  }
-}
-
-fn test_sample_file() {
-  match read("sample.tiny") {
-    Ok(text) => assert(must(text) == 64),
-    Err(e) => {
-      print(e);
-      assert(false);
-    },
-  }
-}
+note A small expression language, written in JT-.
+note
+note A program is numbers, the operators + - * /, parentheses, names, and
+note `let name = expr`. `//` comments are skipped. `eval_program` returns
+note `Ok(n)` or `Err(message)`. `examples/tiny_run.jtm` reads
+note `examples/sample.tiny` and prints the number it computes.
+form Step.
+  slot value: whole.
+  slot at: whole.
+.Step
+form Word.
+  slot text: text.
+  slot at: whole.
+.Word
+task is_digit (ch: text) flag.
+  contains("0123456789", ch).
+.is_digit
+task is_letter (ch: text) flag.
+  contains("abcdefghijklmnopqrstuvwxyz", ch) || contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch) || ch == "_".
+.is_letter
+task digit (ch: text) whole.
+  hold digits = "0123456789".
+  hold i = 0.
+  repeat while i < len(digits).
+    ask digits[i] == ch.
+      yield i.
+    .ask
+    redo i = i + 1.
+  .repeat
+  0.
+.digit
+note Move past spaces and `//` comments. The returned index is the next
+note character that matters, or the end of the text.
+task skip (text: text, at: whole) whole.
+  hold i = at.
+  repeat while i < len(text).
+    hold ch = text[i].
+    ask ch == " " || ch == "\n" || ch == "\t".
+      redo i = i + 1.
+    else ask ch == "/" && i + 1 < len(text) && text[i + 1] == "/".
+      redo i = i + 2.
+      repeat while i < len(text) && text[i] != "\n".
+        redo i = i + 1.
+      .repeat
+    else.
+      leave.
+    .ask
+    .ask
+  .repeat
+  i.
+.skip
+task read_number (text: text, at: whole) outcome of Step, text.
+  ask at >= len(text) || !is_digit(text[at]).
+    yield stuck of "expected a number".
+  .ask
+  hold n = 0.
+  hold i = at.
+  repeat while i < len(text) && is_digit(text[i]).
+    redo n = n * 10 + digit(text[i]).
+    redo i = i + 1.
+  .repeat
+  done of Step with value: n, at: i.
+.read_number
+task read_name (text: text, at: whole) outcome of Word, text.
+  ask at >= len(text) || !is_letter(text[at]).
+    yield stuck of "expected a name".
+  .ask
+  hold i = at.
+  repeat while i < len(text) && (is_letter(text[i]) || is_digit(text[i])).
+    redo i = i + 1.
+  .repeat
+  done of Word with text: text[at..i], at: i.
+.read_name
+task starts_let (text: text, at: whole) flag.
+  ask at + 3 > len(text).
+    no.
+  else ask text[at] == "l" && text[at + 1] == "e" && text[at + 2] == "t".
+    ask at + 3 == len(text).
+      yes.
+    else.
+      !is_letter(text[at + 3]) && !is_digit(text[at + 3]).
+    .ask
+  else.
+    no.
+  .ask
+  .ask
+.starts_let
+task parse_primary (text: text, at: whole, env: table of text to whole) outcome of Step, text.
+  hold i = skip(text, at).
+  ask i >= len(text).
+    stuck of "expected a value".
+  else ask is_digit(text[i]).
+    read_number(text, i).
+  else ask text[i] == "(".
+    hold inner: Step = parse_expr(text, i + 1, env) or back.
+    hold j = skip(text, inner's at).
+    ask j >= len(text) || text[j] != ")".
+      stuck of "expected )".
+    else.
+      done of Step with value: inner's value, at: j + 1.
+    .ask
+  else ask is_letter(text[i]).
+    hold word: Word = read_name(text, i) or back.
+    pick get(env, word's text).
+      case got of n.
+        done of Step with value: n, at: word's at.
+      case miss.
+        stuck of "unknown name".
+    .pick
+  else.
+    stuck of "expected a value".
+  .ask
+  .ask
+  .ask
+  .ask
+.parse_primary
+task parse_unary (text: text, at: whole, env: table of text to whole) outcome of Step, text.
+  hold i = skip(text, at).
+  ask i < len(text) && text[i] == "-".
+    hold inner: Step = parse_unary(text, i + 1, env) or back.
+    done of Step with value: 0 - inner's value, at: inner's at.
+  else.
+    parse_primary(text, i, env).
+  .ask
+.parse_unary
+task parse_term (text: text, at: whole, env: table of text to whole) outcome of Step, text.
+  hold step: Step = parse_unary(text, at, env) or back.
+  hold value = step's value.
+  hold i = step's at.
+  repeat while yes.
+    redo i = skip(text, i).
+    ask i < len(text) && (text[i] == "*" || text[i] == "/").
+      hold op = text[i].
+      hold next: Step = parse_unary(text, i + 1, env) or back.
+      ask op == "/".
+        ask next's value == 0.
+          yield stuck of "division by zero".
+        .ask
+        redo value = value / next's value.
+      else.
+        redo value = value * next's value.
+      .ask
+      redo i = next's at.
+    else.
+      leave.
+    .ask
+  .repeat
+  done of Step with value: value, at: i.
+.parse_term
+task parse_expr (text: text, at: whole, env: table of text to whole) outcome of Step, text.
+  hold step: Step = parse_term(text, at, env) or back.
+  hold value = step's value.
+  hold i = step's at.
+  repeat while yes.
+    redo i = skip(text, i).
+    ask i < len(text) && (text[i] == "+" || text[i] == "-").
+      hold op = text[i].
+      hold next: Step = parse_term(text, i + 1, env) or back.
+      ask op == "+".
+        redo value = value + next's value.
+      else.
+        redo value = value - next's value.
+      .ask
+      redo i = next's at.
+    else.
+      leave.
+    .ask
+  .repeat
+  done of Step with value: value, at: i.
+.parse_expr
+note Run every line. `let` stores a name in the map. A bare expression becomes
+note the result. The value of the program is the last one.
+task eval_program (text: text) outcome of whole, text.
+  hold env: table of text to whole = table[].
+  hold i = 0.
+  hold value = 0.
+  hold seen = no.
+  repeat while yes.
+    redo i = skip(text, i).
+    ask i >= len(text).
+      leave.
+    .ask
+    ask starts_let(text, i).
+      redo i = i + 3.
+      redo i = skip(text, i).
+      hold word: Word = read_name(text, i) or back.
+      redo i = skip(text, word's at).
+      ask i >= len(text) || text[i] != "=".
+        yield stuck of "expected =".
+      .ask
+      hold expr: Step = parse_expr(text, i + 1, env) or back.
+      redo env = put(env, word's text, expr's value).
+      redo i = expr's at.
+      redo value = expr's value.
+      redo seen = yes.
+    else.
+      hold expr: Step = parse_expr(text, i, env) or back.
+      redo i = expr's at.
+      redo value = expr's value.
+      redo seen = yes.
+    .ask
+  .repeat
+  ask seen.
+    done of value.
+  else.
+    stuck of "empty program".
+  .ask
+.eval_program
+task must (text: text) whole.
+  pick eval_program(text).
+    case done of n.
+      n.
+    case stuck of e.
+do.
+  show e.
+  0 - 1.
+.do
+  .pick
+.must
+task test_arith ().
+  assert(must("1 + 2 * 3") == 7).
+.test_arith
+task test_paren ().
+  assert(must("(1 + 2) * 3") == 9).
+.test_paren
+task test_spaces ().
+  assert(must("( 1 + 2 ) * 3") == 9).
+.test_spaces
+task test_neg ().
+  assert(must("-5 + 2") == 0 - 3).
+.test_neg
+task test_div ().
+  assert(must("8 / 3") == 2).
+.test_div
+task test_div_zero ().
+  pick eval_program("1 / 0").
+    case done of _.
+      assert(no).
+    case stuck of e.
+      assert(contains(e, "zero")).
+  .pick
+.test_div_zero
+task test_let ().
+  assert(must("let x = 4\nx * x") == 16).
+.test_let
+task test_rebind ().
+  assert(must("let x = 1\nlet x = x + 2\nx") == 3).
+.test_rebind
+task test_unknown ().
+  pick eval_program("nope").
+    case done of _.
+      assert(no).
+    case stuck of e.
+      assert(contains(e, "unknown")).
+  .pick
+.test_unknown
+task test_comment ().
+  assert(must("// hi\n1 + 1") == 2).
+.test_comment
+task test_empty ().
+  pick eval_program("   \n  // only a comment\n").
+    case done of _.
+      assert(no).
+    case stuck of e.
+      assert(contains(e, "empty")).
+  .pick
+.test_empty
+task test_missing_paren ().
+  pick eval_program("(1 + 2").
+    case done of _.
+      assert(no).
+    case stuck of e.
+      assert(contains(e, ")")).
+  .pick
+.test_missing_paren
+task test_sample_file ().
+  pick read("sample.tiny").
+    case done of text.
+      assert(must(text) == 64).
+    case stuck of e.
+do.
+  show e.
+  assert(no).
+.do
+  .pick
+.test_sample_file

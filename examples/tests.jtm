@@ -1,9 +1,7 @@
-// Tests run with `jtminus test`. The top level is setup and stays quiet.
-
-fn test_add() {
-  assert(1 + 1 == 2);
-}
-
-fn test_trim() {
-  assert(trim(" hi ") == "hi");
-}
+note Tests run with `jtminus test`. The top level is setup and stays quiet.
+task test_add ().
+  assert(1 + 1 == 2).
+.test_add
+task test_trim ().
+  assert(trim(" hi ") == "hi").
+.test_trim

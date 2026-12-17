@@ -50,7 +50,7 @@ fn runs_arithmetic_and_fibonacci() {
 fn runs_words() {
     let words = jtminus(&["run", example("words.jtm").to_str().unwrap()], None);
     assert!(words.status.success(), "{}", text(&words.stderr));
-    assert_eq!(text(&words.stdout), "one two two\ntrue\nSome(2)\n2\n");
+    assert_eq!(text(&words.stdout), "one two two\nyes\ngot of 2\n2\n");
     assert!(text(&words.stderr).is_empty());
 }
 
@@ -58,7 +58,7 @@ fn runs_words() {
 fn runs_files() {
     let files = jtminus(&["run", example("files.jtm").to_str().unwrap()], None);
     assert!(files.status.success(), "{}", text(&files.stderr));
-    assert_eq!(text(&files.stdout), "1\nmissing\n");
+    assert_eq!(text(&files.stdout), "3\nmissing\n");
     assert!(text(&files.stderr).is_empty());
 }
 
@@ -99,19 +99,27 @@ fn reports_division_by_zero_from_a_file() {
 #[test]
 fn reports_an_undefined_variable_with_a_snippet() {
     let path = std::env::temp_dir().join("jtminus-undefined.jtm");
-    fs::write(&path, "print(nope);\n").unwrap();
+    fs::write(&path, "show nope.").unwrap();
     let output = jtminus(&["run", path.to_str().unwrap()], None);
     assert_eq!(output.status.code(), Some(1));
     let stderr = text(&output.stderr);
     assert!(stderr.contains("undefined variable `nope`"));
-    assert!(stderr.contains("print(nope);"));
+    assert!(stderr.contains("show nope."));
 }
 
 #[test]
 fn repl_keeps_state_and_prompts_with_a_greater_than() {
     let output = jtminus(
         &[],
-        Some("1 + 2\nlet x = 10;\nx\nfn add(a, b) {\n  a + b\n}\nadd(20, 22)\n"),
+        Some(
+            r#"1 + 2
+hold x = 10.
+x
+task add (a, b).
+  a + b
+.add
+add(20, 22)"#,
+        ),
     );
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "> 3\n> > 10\n> > 42\n> ");
@@ -120,7 +128,7 @@ fn repl_keeps_state_and_prompts_with_a_greater_than() {
 
 #[test]
 fn repl_continues_after_a_syntax_error() {
-    let output = jtminus(&[], Some("let =\n1 + 2\n"));
+    let output = jtminus(&[], Some("hold =\n1 + 2\n"));
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "> > 3\n> ");
     assert!(text(&output.stderr).contains("expected binding name"));
@@ -129,7 +137,12 @@ fn repl_continues_after_a_syntax_error() {
 #[test]
 fn check_reports_a_type_error_without_running() {
     let path = std::env::temp_dir().join(format!("jtminus-check-{}.jtm", std::process::id()));
-    fs::write(&path, "print(1);\nlet n: int = true;\n").unwrap();
+    fs::write(
+        &path,
+        r#"show 1.
+hold n: whole = yes."#,
+    )
+    .unwrap();
     let output = jtminus(&["check", path.to_str().unwrap()], None);
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).contains("type error"));
@@ -157,7 +170,12 @@ fn runs_tests_and_formats_a_file() {
         std::env::temp_dir().join(format!("jtminus-failing-tests-{}.jtm", std::process::id()));
     fs::write(
         &path,
-        "fn test_bad() { assert(false); }\nfn test_ok() { assert(true); }\n",
+        r#"task test_bad ().
+  assert(no).
+.test_bad
+task test_ok ().
+  assert(yes).
+.test_ok"#,
     )
     .unwrap();
     let failing = jtminus(&["test", path.to_str().unwrap()], None);
@@ -169,11 +187,17 @@ fn runs_tests_and_formats_a_file() {
     assert!(text(&failing.stderr).contains("assertion failed"));
 
     let messy = std::env::temp_dir().join(format!("jtminus-fmt-{}.jtm", std::process::id()));
-    fs::write(&messy, "// keep me\nlet n=1+2*3;\nprint(n);\n").unwrap();
+    fs::write(
+        &messy,
+        r#"note keep me
+hold n = 1 + 2 * 3.
+show n."#,
+    )
+    .unwrap();
     let formatted = jtminus(&["fmt", messy.to_str().unwrap()], None);
     assert!(formatted.status.success(), "{}", text(&formatted.stderr));
     let body = fs::read_to_string(&messy).unwrap();
-    assert!(body.contains("// keep me"), "{body}");
+    assert!(body.contains("note keep me"), "{body}");
     assert!(body.contains("1 + 2 * 3"), "{body}");
     let again = jtminus(&["fmt", messy.to_str().unwrap()], None);
     assert!(again.status.success(), "{}", text(&again.stderr));
@@ -192,9 +216,9 @@ fn lsp_frame(json: &str) -> String {
 #[test]
 fn serves_diagnostics_over_lsp() {
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
-    let open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/bad.jtm","languageId":"jtminus","version":1,"text":"let n: int = true;\n"}}}"#;
-    let hover = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"position":{"line":0,"character":14}}}"#;
-    let change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"contentChanges":[{"text":"let n = 1;\n"}]}}"#;
+    let open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/bad.jtm","languageId":"jtminus","version":1,"text":"hold n: whole = yes.\n"}}}"#;
+    let hover = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"position":{"line":0,"character":16}}}"#;
+    let change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"contentChanges":[{"text":"hold n = 1.\n"}]}}"#;
     let hover_clean = r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/bad.jtm"},"position":{"line":0,"character":0}}}"#;
     let shutdown = r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#;
     let exit = r#"{"jsonrpc":"2.0","method":"exit"}"#;

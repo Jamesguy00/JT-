@@ -18,42 +18,41 @@ pub(crate) fn lex_range(source: &str, start: usize, end: usize) -> Result<Vec<To
         let byte = bytes[index];
         match byte {
             b' ' | b'\t' | b'\r' | b'\n' => index += 1,
-            b'/' if index + 1 < end && bytes[index + 1] == b'/' => {
-                index += 2;
-                while index < end && bytes[index] != b'\n' {
-                    index += 1;
-                }
+            b'/' if peek(bytes, index + 1, end) == Some(b'/') => {
+                return Err(SyntaxError::new(
+                    Span::new(token_start as u32, (token_start + 2) as u32),
+                    "comments start with `note`",
+                ));
             }
             b'(' => push(&mut tokens, TokenKind::LParen, &mut index),
             b')' => push(&mut tokens, TokenKind::RParen, &mut index),
             b'[' => push(&mut tokens, TokenKind::LBracket, &mut index),
             b']' => push(&mut tokens, TokenKind::RBracket, &mut index),
-            b'{' => push(&mut tokens, TokenKind::LBrace, &mut index),
-            b'}' => push(&mut tokens, TokenKind::RBrace, &mut index),
             b',' => push(&mut tokens, TokenKind::Comma, &mut index),
-            b';' => push(&mut tokens, TokenKind::Semicolon, &mut index),
-            b':' if peek(bytes, index + 1, end) == Some(b':') => {
-                tokens.push(token(TokenKind::ColonColon, token_start, index + 2));
-                index += 2;
-            }
             b':' => push(&mut tokens, TokenKind::Colon, &mut index),
             b'+' => push(&mut tokens, TokenKind::Plus, &mut index),
             b'*' => push(&mut tokens, TokenKind::Star, &mut index),
             b'%' => push(&mut tokens, TokenKind::Percent, &mut index),
-            b'-' if peek(bytes, index + 1, end) == Some(b'>') => {
-                tokens.push(token(TokenKind::Arrow, token_start, index + 2));
-                index += 2;
-            }
             b'-' => push(&mut tokens, TokenKind::Minus, &mut index),
             b'/' => push(&mut tokens, TokenKind::Slash, &mut index),
             b'.' if peek(bytes, index + 1, end) == Some(b'.') => {
                 tokens.push(token(TokenKind::DotDot, token_start, index + 2));
                 index += 2;
             }
-            b'.' if dot_starts_field(bytes, index, end) => {
-                push(&mut tokens, TokenKind::Dot, &mut index);
+            b'.' if starts_ident(peek(bytes, index + 1, end)) => {
+                index += 1;
+                let name_start = index;
+                while starts_ident_continue(peek(bytes, index, end)) {
+                    index += 1;
+                }
+                let name = source[name_start..index].to_string();
+                tokens.push(token(TokenKind::Closer(name), token_start, index));
             }
-            b'?' => push(&mut tokens, TokenKind::Question, &mut index),
+            b'.' => push(&mut tokens, TokenKind::Period, &mut index),
+            b'\'' if peek(bytes, index + 1, end) == Some(b's') => {
+                tokens.push(token(TokenKind::Field, token_start, index + 2));
+                index += 2;
+            }
             b'=' if peek(bytes, index + 1, end) == Some(b'=') => {
                 tokens.push(token(TokenKind::EqEq, token_start, index + 2));
                 index += 2;
@@ -84,7 +83,16 @@ pub(crate) fn lex_range(source: &str, start: usize, end: usize) -> Result<Vec<To
             }
             b'"' => tokens.push(lex_string(source, &mut index, end)?),
             b'0'..=b'9' => tokens.push(lex_number(source, &mut index, end)?),
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => tokens.push(lex_ident(source, &mut index, end)),
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let word = lex_ident(source, &mut index, end);
+                if matches!(&word.kind, TokenKind::Ident(name) if name == "note") {
+                    while index < end && bytes[index] != b'\n' {
+                        index += 1;
+                    }
+                } else {
+                    tokens.push(word);
+                }
+            }
             _ => {
                 return Err(SyntaxError::new(
                     Span::new(token_start as u32, (token_start + 1) as u32),
@@ -110,13 +118,12 @@ fn token(kind: TokenKind, start: usize, end: usize) -> Token {
     }
 }
 
-/// `.` starts a field when an identifier follows, ignoring spaces and newlines.
-fn dot_starts_field(bytes: &[u8], dot: usize, end: usize) -> bool {
-    let mut look = dot + 1;
-    while look < end && matches!(bytes[look], b' ' | b'\t' | b'\r' | b'\n') {
-        look += 1;
-    }
-    matches!(bytes.get(look), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+fn starts_ident(byte: Option<u8>) -> bool {
+    matches!(byte, Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+}
+
+fn starts_ident_continue(byte: Option<u8>) -> bool {
+    matches!(byte, Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))
 }
 
 fn peek(bytes: &[u8], index: usize, end: usize) -> Option<u8> {
@@ -389,16 +396,20 @@ mod tests {
 
     #[test]
     fn lexes_a_function_and_operators() {
-        let tokens = lex("fn add(a, b) { a + b * 2 }").unwrap();
-        assert!(matches!(tokens[0].kind, TokenKind::Fn));
+        let tokens = lex("task add (a, b) whole. a + b * 2 .add").unwrap();
+        assert!(matches!(tokens[0].kind, TokenKind::Task));
         assert!(matches!(tokens[1].kind, TokenKind::Ident(ref name) if name == "add"));
         assert!(tokens.iter().any(|token| token.kind == TokenKind::Star));
+        assert!(matches!(
+            tokens.iter().find(|token| matches!(token.kind, TokenKind::Closer(_))),
+            Some(token) if token.kind == TokenKind::Closer("add".to_string())
+        ));
         assert!(matches!(tokens.last().unwrap().kind, TokenKind::Eof));
     }
 
     #[test]
     fn lexes_string_escapes_and_skips_comments() {
-        let tokens = lex("// note\n\"hi\\n\\t\\\"\\\\\"").unwrap();
+        let tokens = lex("note a remark\n\"hi\\n\\t\\\"\\\\\"").unwrap();
         match &tokens[0].kind {
             TokenKind::Str(value) => assert_eq!(value, "hi\n\t\"\\"),
             other => panic!("expected string, got {other:?}"),
@@ -438,9 +449,19 @@ mod tests {
     }
 
     #[test]
-    fn trailing_dot_is_not_a_float() {
-        let error = lex("1.").unwrap_err();
-        assert!(error.message.contains("unexpected character"));
+    fn trailing_dot_is_a_sentence_period() {
+        let tokens = lex("1.").unwrap();
+        assert_eq!(tokens[0].kind, TokenKind::Int(1));
+        assert_eq!(tokens[1].kind, TokenKind::Period);
+    }
+
+    #[test]
+    fn field_mark_and_closer_stay_distinct() {
+        let tokens = lex("point's x .ask").unwrap();
+        assert!(matches!(tokens[0].kind, TokenKind::Ident(ref name) if name == "point"));
+        assert_eq!(tokens[1].kind, TokenKind::Field);
+        assert!(matches!(tokens[2].kind, TokenKind::Ident(ref name) if name == "x"));
+        assert_eq!(tokens[3].kind, TokenKind::Closer("ask".to_string()));
     }
 
     #[test]
@@ -478,43 +499,19 @@ mod tests {
     }
 
     #[test]
-    fn lexes_new_keywords_and_brackets() {
-        let tokens = lex("for in break continue -> : [ ]").unwrap();
+    fn lexes_seal_keywords() {
+        let tokens = lex("hold each in leave skip ask yes").unwrap();
         let kinds: Vec<_> = tokens.into_iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
             vec![
-                TokenKind::For,
+                TokenKind::Hold,
+                TokenKind::Each,
                 TokenKind::In,
-                TokenKind::Break,
-                TokenKind::Continue,
-                TokenKind::Arrow,
-                TokenKind::Colon,
-                TokenKind::LBracket,
-                TokenKind::RBracket,
-                TokenKind::Eof,
-            ]
-        );
-    }
-
-    #[test]
-    fn lexes_dot_coloncolon_question_and_adt_keywords() {
-        let tokens = lex("struct enum match p.x Shape::Dot x?").unwrap();
-        let kinds: Vec<_> = tokens.into_iter().map(|token| token.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                TokenKind::Struct,
-                TokenKind::Enum,
-                TokenKind::Match,
-                TokenKind::Ident("p".to_string()),
-                TokenKind::Dot,
-                TokenKind::Ident("x".to_string()),
-                TokenKind::Ident("Shape".to_string()),
-                TokenKind::ColonColon,
-                TokenKind::Ident("Dot".to_string()),
-                TokenKind::Ident("x".to_string()),
-                TokenKind::Question,
+                TokenKind::Leave,
+                TokenKind::Skip,
+                TokenKind::Ask,
+                TokenKind::Yes,
                 TokenKind::Eof,
             ]
         );

@@ -1,21 +1,26 @@
-struct Point {
-  x: int,
-  y: int,
-  fn dist(self) -> int { self.x * self.x + self.y * self.y }
-}
-enum Shape {
-  Dot,
-  Circle(int),
-  Rect(int, int),
-}
-fn area(s: Shape) -> int {
-  match s {
-    Shape::Dot => 0,
-    Shape::Circle(r) => r * r,
-    Shape::Rect(w, h) => w * h,
-  }
-}
-let p = Point { x: 3, y: 4 };
-print(p.dist());
-print(area(Shape::Circle(3)));
-print(area(Shape::Rect(2, 5)));
+form Point.
+  slot x: whole.
+  slot y: whole.
+  task dist (self) whole.
+    self's x * self's x + self's y * self's y.
+  .dist
+.Point
+choice Shape.
+  arm Dot.
+  arm Circle of whole.
+  arm Rect of whole, whole.
+.Shape
+task area (s: Shape) whole.
+  pick s.
+    case Shape's Dot.
+      0.
+    case Shape's Circle of r.
+      r * r.
+    case Shape's Rect of w, h.
+      w * h.
+  .pick
+.area
+hold p = Point with x: 3, y: 4.
+show p's dist().
+show area(Shape's Circle of 3).
+show area(Shape's Rect of 2, 5).

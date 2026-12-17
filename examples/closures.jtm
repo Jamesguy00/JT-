@@ -1,7 +1,13 @@
-fn apply(f: fn(int) -> int, n: int) -> int { f(n) }
-let add = fn(x) { x + 1 };
-print(apply(add, 41));
-let base = 10;
-let bump = fn(x) { base + x };
-base = 0;
-print(bump(5));
+task apply (f: task(whole) whole, n: whole) whole.
+  f(n).
+.apply
+hold add = task (x).
+  x + 1.
+.task
+show apply(add, 41).
+hold base = 10.
+hold bump = task (x).
+  base + x.
+.task
+redo base = 0.
+show bump(5).

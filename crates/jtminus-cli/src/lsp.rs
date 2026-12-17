@@ -76,6 +76,10 @@ pub fn serve() -> ExitCode {
                 let result = definition_result(&value, &docs);
                 reply(&mut output, id.as_ref(), &result)
             }
+            "textDocument/semanticTokens/full" => {
+                let result = semantic_tokens_result(&value, &docs);
+                reply(&mut output, id.as_ref(), &result)
+            }
             _ => {
                 if id.is_some() {
                     reply(&mut output, id.as_ref(), &Json::Null)
@@ -143,8 +147,156 @@ fn initialize_result() -> Json {
                 Json::object([("resolveProvider", Json::Bool(false))]),
             ),
             ("definitionProvider", Json::Bool(true)),
+            (
+                "semanticTokensProvider",
+                Json::object([
+                    (
+                        "legend",
+                        Json::object([
+                            (
+                                "tokenTypes",
+                                Json::Array(vec![
+                                    Json::from("keyword"),
+                                    Json::from("comment"),
+                                    Json::from("string"),
+                                    Json::from("number"),
+                                    Json::from("function"),
+                                ]),
+                            ),
+                            ("tokenModifiers", Json::Array(Vec::new())),
+                        ]),
+                    ),
+                    ("full", Json::Bool(true)),
+                ]),
+            ),
         ]),
     )])
+}
+
+fn semantic_tokens_result(value: &Json, docs: &HashMap<String, String>) -> Json {
+    let Some(uri) = value
+        .get("params")
+        .and_then(|params| params.get("textDocument"))
+        .and_then(|doc| doc.get("uri"))
+        .and_then(Json::as_str)
+    else {
+        return Json::Null;
+    };
+    let Some(text) = docs.get(uri) else {
+        return Json::Null;
+    };
+    Json::object([("data", Json::Array(semantic_token_data(text)))])
+}
+
+fn semantic_token_data(text: &str) -> Vec<Json> {
+    let Ok(tokens) = jtminus_syntax::lex(text) else {
+        return Vec::new();
+    };
+    let mut marks: Vec<(u32, u32, u32)> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let kind = match &token.kind {
+            jtminus_syntax::TokenKind::Ident(_) => matches!(
+                tokens.get(index + 1).map(|next| &next.kind),
+                Some(jtminus_syntax::TokenKind::LParen)
+            )
+            .then_some(4),
+            jtminus_syntax::TokenKind::Int(_) | jtminus_syntax::TokenKind::Float(_) => Some(3),
+            jtminus_syntax::TokenKind::Str(_) | jtminus_syntax::TokenKind::Interp => Some(2),
+            jtminus_syntax::TokenKind::Plus
+            | jtminus_syntax::TokenKind::Minus
+            | jtminus_syntax::TokenKind::Star
+            | jtminus_syntax::TokenKind::Slash
+            | jtminus_syntax::TokenKind::Percent
+            | jtminus_syntax::TokenKind::Eq
+            | jtminus_syntax::TokenKind::EqEq
+            | jtminus_syntax::TokenKind::NotEq
+            | jtminus_syntax::TokenKind::Lt
+            | jtminus_syntax::TokenKind::LtEq
+            | jtminus_syntax::TokenKind::Gt
+            | jtminus_syntax::TokenKind::GtEq
+            | jtminus_syntax::TokenKind::Bang
+            | jtminus_syntax::TokenKind::AndAnd
+            | jtminus_syntax::TokenKind::OrOr
+            | jtminus_syntax::TokenKind::DotDot
+            | jtminus_syntax::TokenKind::Colon
+            | jtminus_syntax::TokenKind::Comma
+            | jtminus_syntax::TokenKind::Period
+            | jtminus_syntax::TokenKind::Field
+            | jtminus_syntax::TokenKind::LParen
+            | jtminus_syntax::TokenKind::RParen
+            | jtminus_syntax::TokenKind::LBracket
+            | jtminus_syntax::TokenKind::RBracket
+            | jtminus_syntax::TokenKind::Eof => None,
+            jtminus_syntax::TokenKind::Closer(_) => Some(0),
+            _ => Some(0),
+        };
+        if let Some(kind) = kind {
+            marks.push((token.span.start, token.span.end, kind));
+        }
+    }
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut in_string = false;
+    while index < bytes.len() {
+        if in_string {
+            if bytes[index] == b'\\' {
+                index += 2;
+                continue;
+            }
+            if bytes[index] == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if bytes[index] == b'"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        let word = text[index..].starts_with("note");
+        let before =
+            index == 0 || !bytes[index - 1].is_ascii_alphanumeric() && bytes[index - 1] != b'_';
+        let after = index + 4 >= bytes.len()
+            || (!bytes[index + 4].is_ascii_alphanumeric() && bytes[index + 4] != b'_');
+        if word && before && after {
+            let end = text[index..]
+                .find('\n')
+                .map(|found| index + found)
+                .unwrap_or(text.len());
+            marks.push((index as u32, end as u32, 1));
+            index = end;
+            continue;
+        }
+        index += 1;
+    }
+    marks.sort_by_key(|mark| mark.0);
+    let mut data = Vec::new();
+    let mut prev_line = 0u32;
+    let mut prev_char = 0u32;
+    for (start, end, kind) in marks {
+        let start = start as usize;
+        let end = (end as usize).min(text.len());
+        if start >= text.len() || end < start {
+            continue;
+        }
+        let (line, character) = position_at(text, start);
+        let length = text[start..end].encode_utf16().count() as u32;
+        let delta_line = line - prev_line;
+        let delta_char = if delta_line == 0 {
+            character.saturating_sub(prev_char)
+        } else {
+            character
+        };
+        data.push(Json::Number(delta_line as i64));
+        data.push(Json::Number(delta_char as i64));
+        data.push(Json::Number(length as i64));
+        data.push(Json::Number(kind as i64));
+        data.push(Json::Number(0));
+        prev_line = line;
+        prev_char = character;
+    }
+    data
 }
 
 fn hover_result(value: &Json, docs: &HashMap<String, String>) -> Json {
@@ -290,7 +442,7 @@ fn span_width(span: Span) -> u32 {
 }
 
 fn looks_like_function(source: &str, def: Span) -> bool {
-    source[..def.start as usize].ends_with("fn ")
+    source[..def.start as usize].ends_with("task ")
 }
 
 fn span_range(source: &str, span: Span) -> Json {
@@ -943,7 +1095,10 @@ mod tests {
 
     #[test]
     fn completes_a_name_and_jumps_to_its_definition() {
-        let source = "fn add(x: int) -> int { x }\nlet n = add(1);\n";
+        let source = r#"task add (x: whole) whole.
+  x
+.add
+hold n = add(1)."#;
         let mut docs = HashMap::new();
         docs.insert("file:///tmp/a.jtm".to_string(), source.to_string());
         let request = Json::object([(
@@ -955,7 +1110,7 @@ mod tests {
                 ),
                 (
                     "position",
-                    Json::object([("line", Json::Number(1)), ("character", Json::Number(8))]),
+                    Json::object([("line", Json::Number(3)), ("character", Json::Number(9))]),
                 ),
             ]),
         )]);
@@ -981,18 +1136,34 @@ mod tests {
                 .get("start")
                 .and_then(|start| start.get("character"))
                 .and_then(Json::as_u32),
-            Some(3)
+            Some(5)
         );
+    }
+
+    #[test]
+    fn highlights_keywords_comments_and_calls() {
+        let data =
+            semantic_token_data("note hello\ntask add (n: whole) whole.\n  n\n.add\nshow add(1).");
+        let kinds: Vec<i64> = data
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| index % 5 == 3)
+            .filter_map(|(_, item)| item.as_i64())
+            .collect();
+        assert!(kinds.contains(&0), "keywords: {kinds:?}");
+        assert!(kinds.contains(&1), "comment: {kinds:?}");
+        assert!(kinds.contains(&3), "number: {kinds:?}");
+        assert!(kinds.contains(&4), "call: {kinds:?}");
     }
 
     #[test]
     fn applies_a_ranged_edit() {
         let range =
-            parse_json(r#"{"start":{"line":0,"character":4},"end":{"line":0,"character":5}}"#)
+            parse_json(r#"{"start":{"line":0,"character":5},"end":{"line":0,"character":6}}"#)
                 .unwrap();
         assert_eq!(
-            apply_range("let n = 1;\n", &range, "count").as_deref(),
-            Some("let count = 1;\n")
+            apply_range("hold n = 1.", &range, "count").as_deref(),
+            Some("hold count = 1.")
         );
     }
 }

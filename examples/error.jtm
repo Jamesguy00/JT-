@@ -1,2 +1,2 @@
-// Runtime error: division by zero.
-print(1 / 0);
+note Runtime error: division by zero.
+show 1 / 0.

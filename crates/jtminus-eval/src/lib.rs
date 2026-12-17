@@ -84,17 +84,17 @@ pub enum Value {
 impl Value {
     pub(crate) fn type_name(&self) -> &'static str {
         match self {
-            Value::Int(_) => "int",
-            Value::Float(_) => "float",
-            Value::Bool(_) => "bool",
-            Value::Str(_) => "string",
-            Value::Array(_) => "array",
+            Value::Int(_) => "whole",
+            Value::Float(_) => "real",
+            Value::Bool(_) => "flag",
+            Value::Str(_) => "text",
+            Value::Array(_) => "list",
             Value::Range { .. } => "range",
-            Value::Struct { .. } => "struct",
-            Value::Enum { .. } => "enum",
-            Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => "function",
-            Value::Map(_) => "map",
-            Value::Unit => "unit",
+            Value::Struct { .. } => "form",
+            Value::Enum { .. } => "choice",
+            Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => "task",
+            Value::Map(_) => "table",
+            Value::Unit => "none",
         }
     }
 }
@@ -104,10 +104,10 @@ impl std::fmt::Display for Value {
         match self {
             Value::Int(value) => write!(formatter, "{value}"),
             Value::Float(bits) => write!(formatter, "{}", f64::from_bits(*bits)),
-            Value::Bool(value) => write!(formatter, "{value}"),
+            Value::Bool(value) => write!(formatter, "{}", if *value { "yes" } else { "no" }),
             Value::Str(value) => write!(formatter, "{value}"),
             Value::Array(items) => {
-                write!(formatter, "[")?;
+                write!(formatter, "list[")?;
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
                         write!(formatter, ", ")?;
@@ -118,56 +118,59 @@ impl std::fmt::Display for Value {
             }
             Value::Range { start, end } => write!(formatter, "{start}..{end}"),
             Value::Struct { name, fields } => {
-                write!(formatter, "{name} {{")?;
+                write!(formatter, "{name} with")?;
                 for (index, (field, value)) in fields.iter().enumerate() {
                     if index > 0 {
                         write!(formatter, ",")?;
                     }
                     write!(formatter, " {field}: {value}")?;
                 }
-                if fields.is_empty() {
-                    write!(formatter, "}}")
-                } else {
-                    write!(formatter, " }}")
-                }
+                Ok(())
             }
             Value::Enum {
                 name,
                 variant,
                 fields,
             } => {
+                let shown = match variant.as_str() {
+                    "Some" => "got",
+                    "miss" => "miss",
+                    "Ok" => "done",
+                    "Err" => "stuck",
+                    other => other,
+                };
                 let head = if name == "Option" || name == "Result" {
-                    variant.clone()
+                    shown.to_string()
                 } else {
-                    format!("{name}::{variant}")
+                    format!("{name}'s {shown}")
                 };
                 if fields.is_empty() {
                     write!(formatter, "{head}")
                 } else {
-                    write!(formatter, "{head}(")?;
+                    write!(formatter, "{head} of ")?;
                     for (index, field) in fields.iter().enumerate() {
                         if index > 0 {
                             write!(formatter, ", ")?;
                         }
                         write!(formatter, "{field}")?;
                     }
-                    write!(formatter, ")")
+                    Ok(())
                 }
             }
             Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => {
-                write!(formatter, "fn")
+                write!(formatter, "task")
             }
             Value::Map(pairs) => {
-                write!(formatter, "map{{")?;
+                write!(formatter, "table[")?;
                 for (index, (key, value)) in pairs.iter().enumerate() {
                     if index > 0 {
                         write!(formatter, ", ")?;
                     }
                     write!(formatter, "{key}: {value}")?;
                 }
-                write!(formatter, "}}")
+                write!(formatter, "]")
             }
-            Value::Unit => write!(formatter, "()"),
+            Value::Unit => write!(formatter, "none"),
         }
     }
 }
@@ -690,49 +693,108 @@ mod tests {
         assert_eq!(value("10 % 3"), Value::Int(1));
         assert_eq!(value("-5 + 2"), Value::Int(-3));
         assert_eq!(value("1 - -2"), Value::Int(3));
-        assert_eq!(value("!false"), Value::Bool(true));
+        assert_eq!(value("!no"), Value::Bool(true));
         assert_eq!(value("1 + 2 == 3"), Value::Bool(true));
-        assert_eq!(value("1 < 2 == true"), Value::Bool(true));
-        assert_eq!(value("true || false && false"), Value::Bool(true));
-        assert_eq!(value("!false && false"), Value::Bool(false));
-        assert_eq!(value("1 + // comment\n2"), Value::Int(3));
+        assert_eq!(value("1 < 2 == yes"), Value::Bool(true));
+        assert_eq!(value("yes || no && no"), Value::Bool(true));
+        assert_eq!(value("!no && no"), Value::Bool(false));
+        assert_eq!(
+            value(
+                r#"1 + 2
+note comment"#
+            ),
+            Value::Int(3)
+        );
     }
 
     #[test]
     fn prints_and_concatenates_strings() {
-        let (result, output) = run("print(\"hi\\nthere\"); print(true); print(1 + 2);").unwrap();
+        let (result, output) = run(r#"show "hi\nthere".
+show yes.
+show 1 + 2."#)
+        .unwrap();
         assert_eq!(result, Value::Unit);
-        assert_eq!(output, "hi\nthere\ntrue\n3\n");
+        assert_eq!(output, "hi\nthere\nyes\n3\n");
         assert_eq!(value("\"a\" + \"b\""), Value::Str("ab".to_string()));
     }
 
     #[test]
     fn scopes_shadowing_and_assignment() {
         assert_eq!(
-            value("let x = 1; let y = { let x = 5; x + 1 }; y * x"),
+            value(
+                r#"hold x = 1.
+hold y = do.
+  hold x = 5.
+  x + 1
+.do
+y * x"#
+            ),
             Value::Int(6)
         );
         assert_eq!(
-            value("let n = 0; while n < 4 { n = n + 1; } n"),
+            value(
+                r#"hold n = 0.
+repeat while n < 4.
+  redo n = n + 1.
+.repeat
+n"#
+            ),
             Value::Int(4)
         );
-        let (result, output) =
-            run("let hit = 0; false && { hit = 1; false }; print(hit);").unwrap();
+        let (result, output) = run(r#"hold hit = 0.
+no && do.
+  redo hit = 1.
+  no
+.do.
+show hit."#)
+        .unwrap();
         assert_eq!(result, Value::Unit);
         assert_eq!(output, "0\n");
         assert_eq!(
-            value("let hit = 0; true && { hit = 1; true }; hit"),
+            value(
+                r#"hold hit = 0.
+yes && do.
+  redo hit = 1.
+  yes
+.do.
+hit"#
+            ),
             Value::Int(1)
         );
     }
 
     #[test]
     fn recurses_and_returns_the_last_expression() {
-        let source = "fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(10)";
+        let source = r#"task fib (n).
+  ask n <= 1.
+    n
+  else.
+    fib(n - 1) + fib(n - 2)
+  .ask
+.fib
+fib(10)"#;
         assert_eq!(value(source), Value::Int(55));
-        assert_eq!(value("fn early() { return 7; 1 } early()"), Value::Int(7));
         assert_eq!(
-            value("fn nested() { let x = { return 4; 1 }; x } nested()"),
+            value(
+                r#"task early ().
+  yield 7.
+  1
+.early
+early()"#
+            ),
+            Value::Int(7)
+        );
+        assert_eq!(
+            value(
+                r#"task nested ().
+  hold x = do.
+  yield 4.
+  1
+.do
+  x
+.nested
+nested()"#
+            ),
             Value::Int(4)
         );
     }
@@ -740,10 +802,16 @@ mod tests {
     #[test]
     fn keeps_bindings_between_chunks_and_rolls_back_failures() {
         let mut session = Session::new();
-        session.eval("fn inc(n) { n + 1 }").unwrap();
-        assert_eq!(session.eval("let x = 2;").unwrap(), Value::Unit);
+        session
+            .eval(
+                r#"task inc (n).
+  n + 1
+.inc"#,
+            )
+            .unwrap();
+        assert_eq!(session.eval("hold x = 2.").unwrap(), Value::Unit);
         assert_eq!(session.eval("inc(x)").unwrap(), Value::Int(3));
-        let error = session.eval("let y = 1 / 0;").unwrap_err();
+        let error = session.eval("hold y = 1 / 0.").unwrap_err();
         match error {
             EvalError::Runtime(error) => {
                 assert_eq!(error.kind, RuntimeErrorKind::DivisionByZero);
@@ -761,18 +829,18 @@ mod tests {
 
     #[test]
     fn reports_syntax_undefined_division_and_overflow() {
-        match run("let = 1;") {
+        match run("hold = 1.") {
             Err(EvalError::Diagnostics(diagnostics)) => {
                 assert_eq!(diagnostics[0].message, "expected binding name");
             }
             other => panic!("expected a syntax diagnostic, got {other:?}"),
         }
-        let source = "print(nope);";
+        let source = "show nope.";
         match run(source) {
             Err(error @ EvalError::Diagnostics(_)) => {
                 let rendered = error.render("bad.jtm", source);
                 assert!(rendered.contains("undefined variable `nope`"));
-                assert!(rendered.contains("print(nope);"));
+                assert!(rendered.contains("show nope."));
             }
             other => panic!("expected an undefined variable, got {other:?}"),
         }
@@ -793,16 +861,20 @@ mod tests {
             Err(EvalError::Runtime(error)) => assert_eq!(error.kind, RuntimeErrorKind::Overflow),
             other => panic!("expected overflow, got {other:?}"),
         }
-        let source = "1 + true";
+        let source = "1 + yes";
         match run(source) {
             Err(error @ EvalError::Diagnostics(_)) => {
                 let rendered = error.render("bad.jtm", source);
                 assert!(rendered.contains("type error"), "{rendered}");
-                assert!(rendered.contains("1 + true"), "{rendered}");
+                assert!(rendered.contains("1 + yes"), "{rendered}");
             }
             other => panic!("expected a type error, got {other:?}"),
         }
-        match run("fn forever(n) { forever(n) } forever(0)") {
+        match run(r#"task forever (n).
+  forever(n)
+.forever
+forever(0)"#)
+        {
             Err(EvalError::Runtime(error)) => {
                 assert_eq!(error.kind, RuntimeErrorKind::CallStackOverflow);
             }
@@ -839,19 +911,50 @@ mod tests {
         assert_eq!(value("-5 + 2"), Value::Int(-3));
         assert_eq!(value("\"a\" + \"b\""), Value::Str("ab".to_string()));
         assert_eq!(
-            value("let x = 1; let y = { let x = 5; x + 1 }; y * x"),
+            value(
+                r#"hold x = 1.
+hold y = do.
+  hold x = 5.
+  x + 1
+.do
+y * x"#
+            ),
             Value::Int(6)
         );
         assert_eq!(
-            value("let n = 0; while n < 4 { n = n + 1; } n"),
+            value(
+                r#"hold n = 0.
+repeat while n < 4.
+  redo n = n + 1.
+.repeat
+n"#
+            ),
             Value::Int(4)
         );
         assert_eq!(
-            value("fn fib(n) { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } } fib(10)"),
+            value(
+                r#"task fib (n).
+  ask n <= 1.
+    n
+  else.
+    fib(n - 1) + fib(n - 2)
+  .ask
+.fib
+fib(10)"#
+            ),
             Value::Int(55)
         );
-        assert_eq!(value("fn early() { return 7; 1 } early()"), Value::Int(7));
-        let (result, output) = run("print(1 + 2);").unwrap();
+        assert_eq!(
+            value(
+                r#"task early ().
+  yield 7.
+  1
+.early
+early()"#
+            ),
+            Value::Int(7)
+        );
+        let (result, output) = run("show 1 + 2.").unwrap();
         assert_eq!(result, Value::Unit);
         assert_eq!(output, "3\n");
     }
@@ -859,12 +962,13 @@ mod tests {
     #[test]
     fn typecheck_failure_does_not_execute() {
         let mut session = Session::new();
-        let source = "print(1); 1 + true";
+        let source = r#"show 1.
+1 + yes"#;
         match session.eval(source) {
             Err(error @ EvalError::Diagnostics(_)) => {
                 let rendered = error.render("bad.jtm", source);
                 assert!(rendered.contains("type error"), "{rendered}");
-                assert!(rendered.contains("1 + true"), "{rendered}");
+                assert!(rendered.contains("1 + yes"), "{rendered}");
             }
             other => panic!("expected a type error, got {other:?}"),
         }
@@ -873,19 +977,38 @@ mod tests {
 
     #[test]
     fn indexes_arrays_and_strings() {
-        assert_eq!(value("[1, 2, 3][1]"), Value::Int(2));
-        assert_eq!(value("[1, 2, 3]").to_string(), "[1, 2, 3]");
-        assert_eq!(value("let a = [1, 2]; a[0] = 9; a[0]"), Value::Int(9));
+        assert_eq!(value("list[1, 2, 3][1]"), Value::Int(2));
+        assert_eq!(value("list[1, 2, 3]").to_string(), "list[1, 2, 3]");
         assert_eq!(
-            value("let a = [1, 2, 3]; a[1] = 9; a"),
-            Value::Array(vec![Value::Int(1), Value::Int(9), Value::Int(3)])
-        );
-        assert_eq!(
-            value("let a = [[1, 2], [3, 4]]; a[1][0] = 9; a[1][0]"),
+            value(
+                r#"hold a = list[1, 2].
+redo a[0] = 9.
+a[0]"#
+            ),
             Value::Int(9)
         );
         assert_eq!(
-            value("let a = [[1, 2], [3, 4]]; a[1][0] = 9; a[0][0]"),
+            value(
+                r#"hold a = list[1, 2, 3].
+redo a[1] = 9.
+a"#
+            ),
+            Value::Array(vec![Value::Int(1), Value::Int(9), Value::Int(3)])
+        );
+        assert_eq!(
+            value(
+                r#"hold a = list[list[1, 2], list[3, 4]].
+redo a[1][0] = 9.
+a[1][0]"#
+            ),
+            Value::Int(9)
+        );
+        assert_eq!(
+            value(
+                r#"hold a = list[list[1, 2], list[3, 4]].
+redo a[1][0] = 9.
+a[0][0]"#
+            ),
             Value::Int(1)
         );
         assert_eq!(value("\"ab\"[1]"), Value::Str("b".to_string()));
@@ -894,18 +1017,18 @@ mod tests {
         assert_eq!(value("\"hello\"[1..4]"), Value::Str("ell".to_string()));
         assert_eq!(value("\"hé\"[0..2]"), Value::Str("hé".to_string()));
         assert_eq!(
-            value("[1, 2, 3, 4][1..3]"),
+            value("list[1, 2, 3, 4][1..3]"),
             Value::Array(vec![Value::Int(2), Value::Int(3)])
         );
         assert_eq!(
-            value("[1, 2, 3][1..]"),
+            value("list[1, 2, 3][1..]"),
             Value::Array(vec![Value::Int(2), Value::Int(3)])
         );
         assert_eq!(
-            value("[1, 2, 3][..2]"),
+            value("list[1, 2, 3][..2]"),
             Value::Array(vec![Value::Int(1), Value::Int(2)])
         );
-        match run("[1][3]") {
+        match run("list[1][3]") {
             Err(EvalError::Runtime(error)) => {
                 assert_eq!(error.kind, RuntimeErrorKind::IndexOutOfBounds);
                 assert_eq!(error.message(), "index out of bounds");
@@ -929,33 +1052,103 @@ mod tests {
     #[test]
     fn loops_ranges_floats_and_interpolation() {
         assert_eq!(
-            value("let s = 0; for i in 0..3 { s = s + i; } s"),
+            value(
+                r#"hold s = 0.
+each i in 0..3.
+  redo s = s + i.
+.each
+s"#
+            ),
             Value::Int(3)
         );
         assert_eq!(value("0..10").to_string(), "0..10");
         assert_eq!(
-            value("let n = 0; while n < 10 { n = n + 1; if n == 4 { break; } } n"),
+            value(
+                r#"hold n = 0.
+repeat while n < 10.
+  redo n = n + 1.
+  ask n == 4.
+    leave.
+  .ask
+.repeat
+n"#
+            ),
             Value::Int(4)
         );
         assert_eq!(
-            value("let s = 0; let n = 0; while n < 5 { n = n + 1; if n == 3 { continue; } s = s + n; } s"),
+            value(
+                r#"hold s = 0.
+hold n = 0.
+repeat while n < 5.
+  redo n = n + 1.
+  ask n == 3.
+    skip.
+  .ask
+  redo s = s + n.
+.repeat
+s"#
+            ),
             Value::Int(12)
         );
         assert_eq!(
-            value("let s = 0; for i in 0..5 { if i == 2 { continue; } s = s + i; } s"),
+            value(
+                r#"hold s = 0.
+each i in 0..5.
+  ask i == 2.
+    skip.
+  .ask
+  redo s = s + i.
+.each
+s"#
+            ),
             Value::Int(8)
         );
         assert_eq!(
-            value("let n = 0; while n < 3 { let m = 0; while m < 5 { if m == 2 { break; } m = m + 1; } n = n + 1; } n"),
-            Value::Int(3)
-        );
-        assert_eq!(
-            value("fn f() { let n = 0; while n < 10 { n = n + 1; if n == 3 { break; } } n } f()"),
+            value(
+                r#"hold n = 0.
+repeat while n < 3.
+  hold m = 0.
+  repeat while m < 5.
+    ask m == 2.
+      leave.
+    .ask
+    redo m = m + 1.
+  .repeat
+  redo n = n + 1.
+.repeat
+n"#
+            ),
             Value::Int(3)
         );
         assert_eq!(
             value(
-                "fn f() { let s = 0; for i in 0..4 { if i == 1 { continue; } s = s + i; } s } f()"
+                r#"task f ().
+  hold n = 0.
+  repeat while n < 10.
+    redo n = n + 1.
+    ask n == 3.
+      leave.
+    .ask
+  .repeat
+  n
+.f
+f()"#
+            ),
+            Value::Int(3)
+        );
+        assert_eq!(
+            value(
+                r#"task f ().
+  hold s = 0.
+  each i in 0..4.
+    ask i == 1.
+      skip.
+    .ask
+    redo s = s + i.
+  .each
+  s
+.f
+f()"#
             ),
             Value::Int(5)
         );
@@ -968,9 +1161,12 @@ mod tests {
         let interpolated = value("\"n={1 + 1}\"");
         assert_eq!(interpolated, Value::Str("n=2".to_string()));
         assert_eq!(interpolated.to_string(), "n=2");
-        let (result, output) = run("print([1, 2]); print(1 + 2.5); print(0..3);").unwrap();
+        let (result, output) = run(r#"show list[1, 2].
+show 1 + 2.5.
+show 0..3."#)
+        .unwrap();
         assert_eq!(result, Value::Unit);
-        assert_eq!(output, "[1, 2]\n3.5\n0..3\n");
+        assert_eq!(output, "list[1, 2]\n3.5\n0..3\n");
         match run("1.0 / 0") {
             Err(EvalError::Runtime(error)) => {
                 assert_eq!(error.kind, RuntimeErrorKind::DivisionByZero);
@@ -981,20 +1177,39 @@ mod tests {
 
     #[test]
     fn closures_capture_by_value_and_generics_instantiate() {
-        let (_, output) = run("fn apply(f: fn(int) -> int, n: int) -> int { f(n) }
-             let add = fn(x) { x + 1 };
-             print(apply(add, 41));
-             let base = 10;
-             let bump = fn(x) { base + x };
-             base = 100;
-             print(bump(5));
-             fn id<T>(x: T) -> T { x }
-             struct Box<T> { value: T, fn get(self) -> T { self.value } }
-             print(id(\"hi\"));
-             let b = Box { value: 4 };
-             print(b.get());
-             fn outer() -> int { let f = fn() { return 3; }; f(); 7 }
-             print(outer());")
+        let (_, output) = run(r#"task apply (f: task(whole) whole, n: whole) whole.
+  f(n)
+.apply
+hold add = task (x).
+  x + 1
+.task
+show apply(add, 41).
+hold base = 10.
+hold bump = task (x).
+  base + x
+.task
+redo base = 100.
+show bump(5).
+task id <T> (x: T) T.
+  x
+.id
+form Box <T>.
+  slot value: T.
+  task get (self) T.
+    self's value
+  .get
+.Box
+show id("hi").
+hold b = Box with value: 4.
+show b's get().
+task outer () whole.
+  hold f = task ().
+  yield 3.
+.task
+  f().
+  7
+.outer
+show outer()."#)
         .unwrap();
         assert_eq!(output, "42\n15\nhi\n4\n7\n");
     }
@@ -1002,47 +1217,62 @@ mod tests {
     #[test]
     fn import_loads_a_file_once_and_rejects_cycles() {
         let dir = scratch_dir("import-cycle");
-        fs::write(dir.join("math.jtm"), "fn square(n: int) -> int { n * n }\n").unwrap();
         fs::write(
-            dir.join("main.jtm"),
-            "import \"math.jtm\";\nprint(square(6));\n",
+            dir.join("math.jtm"),
+            r#"task square (n: whole) whole.
+  n * n
+.square"#,
         )
         .unwrap();
-        fs::write(dir.join("a.jtm"), "import \"b.jtm\";\n").unwrap();
-        fs::write(dir.join("b.jtm"), "import \"a.jtm\";\n").unwrap();
+        fs::write(
+            dir.join("main.jtm"),
+            r#"open "math.jtm".
+show square(6)."#,
+        )
+        .unwrap();
+        fs::write(dir.join("a.jtm"), r#"open "b.jtm"."#).unwrap();
+        fs::write(dir.join("b.jtm"), r#"open "a.jtm"."#).unwrap();
         let mut session = Session::new();
         session.eval_file(&dir.join("main.jtm")).unwrap();
         assert_eq!(session.output(), "36\n");
         let mut session = Session::new();
         let error = session.eval_file(&dir.join("a.jtm")).unwrap_err();
-        let rendered = error.render("a.jtm", "import \"b.jtm\";\n");
+        let rendered = error.render("a.jtm", r#"open "b.jtm"."#);
         assert!(rendered.contains("import cycle"));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn strings_and_maps_count_words() {
-        let (value, output) = run("let parts = split(trim(\"  one,two,two  \"), \",\");
-             assert(join(split(\"ab\", \"\"), \"\") == \"ab\");
-             assert(join([], \",\") == \"\");
-             let counts: Map<str, int> = map();
-             for word in parts {
-               match get(counts, word) {
-                 Some(n) => { counts = insert(counts, word, n + 1); },
-                 None => { counts = insert(counts, word, 1); },
-               }
-             }
-             counts = insert(counts, \"one\", 7);
-             match get(counts, \"one\") {
-               Some(n) => n,
-               None => 0,
-             }")
+        let (value, output) = run(r#"hold parts = split(trim("  one,two,two  "), ",").
+assert(join(split("ab", ""), "") == "ab").
+assert(join(list[], ",") == "").
+hold counts: table of text to whole = table[].
+each word in parts.
+  pick get(counts, word).
+    case got of n.
+do.
+  redo counts = put(counts, word, n + 1).
+.do
+    case miss.
+do.
+  redo counts = put(counts, word, 1).
+.do
+  .pick
+.each
+redo counts = put(counts, "one", 7).
+pick get(counts, "one").
+  case got of n.
+    n.
+  case miss.
+    0.
+.pick"#)
         .unwrap();
         assert_eq!(value, Value::Int(7));
         assert_eq!(output, "");
-        let keys = run("let scores = insert(insert(map(), \"a\", 1), \"b\", 2);
-             scores = insert(scores, \"a\", 3);
-             keys(scores)")
+        let keys = run(r#"hold scores = table["a": 1, "b": 2].
+redo scores = put(scores, "a", 3).
+keys(scores)"#)
         .unwrap()
         .0;
         assert_eq!(
@@ -1064,23 +1294,31 @@ mod tests {
         let path = dir.join("note.txt");
         let path_lit = path.display().to_string().replace('\\', "\\\\");
         let (value, output) = run(&format!(
-            "let path = \"{path_lit}\";
-             match write(path, \"a\\nb\\n\") {{
-               Ok(_) => print(\"saved\"),
-               Err(reason) => print(reason),
-             }}
-             match read(path) {{
-               Ok(text) => print(text),
-               Err(reason) => print(reason),
-             }}
-             match lines(path) {{
-               Ok(rows) => print(len(rows)),
-               Err(reason) => print(reason),
-             }}
-             match read(path + \".missing\") {{
-               Ok(text) => text,
-               Err(reason) => reason,
-             }}"
+            "hold path = \"{path_lit}\".
+             pick write(path, \"a\\nb\\n\").
+               case done of _.
+                 show \"saved\".
+               case stuck of reason.
+                 show reason.
+             .pick
+             pick read(path).
+               case done of text.
+                 show text.
+               case stuck of reason.
+                 show reason.
+             .pick
+             pick lines(path).
+               case done of rows.
+                 show len(rows).
+               case stuck of reason.
+                 show reason.
+             .pick
+             pick read(path + \".missing\").
+               case done of text.
+                 text
+               case stuck of reason.
+                 reason
+             .pick"
         ))
         .unwrap();
         assert!(matches!(value, Value::Str(reason) if !reason.is_empty()));
@@ -1090,18 +1328,20 @@ mod tests {
 
     #[test]
     fn errors_explain_the_fix_and_name_type_parameters() {
-        let source = "fn bad<T>(x: T) -> int { x + 1 }\n";
+        let source = r#"task bad <T> (x: T) whole.
+  x + 1
+.bad"#;
         let error = run(source).unwrap_err();
         let rendered = error.render("bad.jtm", source);
-        assert!(rendered.contains("cannot add T and int"), "{rendered}");
+        assert!(rendered.contains("cannot add T and whole"), "{rendered}");
         assert!(rendered.contains("= help:"), "{rendered}");
         assert!(rendered.contains("both sides strings"), "{rendered}");
-        let source = "let = 1;\n";
+        let source = "hold = 1.\n";
         let error = run(source).unwrap_err();
         let rendered = error.render("bad.jtm", source);
         assert!(rendered.contains("expected binding name"), "{rendered}");
-        assert!(rendered.contains("let n = 1;"), "{rendered}");
-        let source = "print(1 / 0);\n";
+        assert!(rendered.contains("hold n = 1."), "{rendered}");
+        let source = "show 1 / 0.";
         let error = run(source).unwrap_err();
         let rendered = error.render("bad.jtm", source);
         assert!(rendered.contains("division by zero"), "{rendered}");
@@ -1110,30 +1350,30 @@ mod tests {
 
     #[test]
     fn stdlib_measures_builds_and_converts() {
-        let (value, output) = run("let items = push(push([], 3), -8);
-             items = push(items, 5);
-             print(len(items));
-             print(len(\"hé\"));
-             print(min(items[0], items[1]));
-             print(max(abs(items[1]), items[2]));
-             print(str(items[0]) + \"n\");
-             print(int(\"42\"));
-             print(int(3.9));
-             assert(len(items) == 3);
-             items")
+        let (value, output) = run(r#"hold items = push(push(list[], 3), -8).
+redo items = push(items, 5).
+show len(items).
+show len("hé").
+show min(items[0], items[1]).
+show max(abs(items[1]), items[2]).
+show text(items[0]) + "n".
+show whole("42").
+show whole(3.9).
+assert(len(items) == 3).
+items"#)
         .unwrap();
         assert_eq!(
             value,
             Value::Array(vec![Value::Int(3), Value::Int(-8), Value::Int(5)])
         );
         assert_eq!(output, "3\n2\n-8\n8\n3n\n42\n3\n");
-        let error = run("assert(1 == 2);").unwrap_err();
+        let error = run("assert(1 == 2).").unwrap_err();
         assert!(error
-            .render("test.jtm", "assert(1 == 2);")
+            .render("test.jtm", "assert(1 == 2).")
             .contains("assertion failed"));
-        let error = run("int(\"no\")").unwrap_err();
+        let error = run("whole(\"no\")").unwrap_err();
         assert!(error
-            .render("test.jtm", "int(\"no\")")
+            .render("test.jtm", "whole(\"no\")")
             .contains("invalid integer"));
         let error = run("len(1)").unwrap_err();
         assert!(error
@@ -1145,37 +1385,77 @@ mod tests {
     fn structs_enums_match_and_try() {
         assert_eq!(
             value(
-                "struct Point { x: int, y: int, fn dist(self) -> int { self.x * self.x + self.y * self.y } }
-                 let p = Point { x: 3, y: 4 };
-                 p.x = 1;
-                 p.dist()"
+                r#"form Point.
+  slot x: whole.
+  slot y: whole.
+  task dist (self) whole.
+    self's x * self's x + self's y * self's y
+  .dist
+.Point
+hold p = Point with x: 3, y: 4.
+redo p's x = 1.
+p's dist()"#
             ),
             Value::Int(17)
         );
-        let (result, output) = run("enum Shape { Dot, Circle(int), Rect(int, int) }
-             fn area(s: Shape) -> int {
-               match s {
-                 Shape::Dot => 0,
-                 Shape::Circle(r) if r > 0 => r * r,
-                 Shape::Circle(r) => 0 - r,
-                 Shape::Rect(w, h) => w * h,
-               }
-             }
-             print(area(Shape::Circle(3)));
-             print(area(Shape::Dot));")
+        let (result, output) = run(r#"choice Shape.
+  arm Dot.
+  arm Circle of whole.
+  arm Rect of whole, whole.
+.Shape
+task area (s: Shape) whole.
+  pick s.
+    case Shape's Dot.
+      0.
+    case Shape's Circle of r when r > 0.
+      r * r.
+    case Shape's Circle of r.
+      0 - r.
+    case Shape's Rect of w, h.
+      w * h.
+  .pick
+.area
+show area(Shape's Circle of 3).
+show area(Shape's Dot)."#)
         .unwrap();
         assert_eq!(result, Value::Unit);
         assert_eq!(output, "9\n0\n");
-        let (result, output) = run(
-            "fn parse(s: str) -> Result<int, str> { if s == \"3\" { Ok(3) } else { Err(\"no\") } }
-             fn double(s: str) -> Result<int, str> { let n = parse(s)?; Ok(n + n) }
-             match double(\"x\") { Ok(n) => print(n), Err(e) => print(e), }",
-        )
+        let (result, output) = run(r#"task parse (s: text) outcome of whole, text.
+  ask s == "3".
+    done of 3
+  else.
+    stuck of "no"
+  .ask
+.parse
+task double (s: text) outcome of whole, text.
+  hold n = parse(s) or back.
+  done of n + n
+.double
+pick double("x").
+  case done of n.
+    show n.
+  case stuck of e.
+    show e.
+.pick"#)
         .unwrap();
         assert_eq!(result, Value::Unit);
         assert_eq!(output, "no\n");
         assert_eq!(
-            value("fn first(items: [int]) -> Option<int> { if items == [] { None } else { Some(items[0]) } } match first([4]) { Some(n) => n, None => 0, }"),
+            value(
+                r#"task first (items: list of whole) maybe of whole.
+  ask items == list[].
+    miss
+  else.
+    got of items[0]
+  .ask
+.first
+pick first(list[4]).
+  case got of n.
+    n.
+  case miss.
+    0.
+.pick"#
+            ),
             Value::Int(4)
         );
     }
@@ -1229,55 +1509,92 @@ mod tests {
         assert_eq!(value("\"b\" >= \"a\""), Value::Bool(true));
         assert!(run("\"a\" < 1").is_err());
         assert_eq!(
-            value("fn add(x: int, y: int) -> int { x + y } let f = add; f(20, 22)"),
+            value(
+                r#"task add (x: whole, y: whole) whole.
+  x + y
+.add
+hold f = add.
+f(20, 22)"#
+            ),
             Value::Int(42)
         );
         assert_eq!(
-            value("fn id<T>(x: T) -> T { x } let f = id; f(3)"),
+            value(
+                r#"task id <T> (x: T) T.
+  x
+.id
+hold f = id.
+f(3)"#
+            ),
             Value::Int(3)
         );
         assert_eq!(
-            value("let id = fn<T>(x: T) -> T { x }; id(\"a\")"),
+            value(
+                r#"hold id = task <T>(x: T) T.
+  x
+.task
+id("a")"#
+            ),
             Value::Str("a".to_string())
         );
         assert_eq!(
             value(
-                "struct Pair { left: int, right: int, fn total(self) -> int { self.left + self.right } } \
-                 let p = Pair { left: 10, right: 5 }; let f = p.total; f()"
+                "form Pair.\n  slot left: whole.\n  slot right: whole.\n  task total (self) whole.\n    self's left + self's right.\n  .total\n.Pair\nhold p = Pair with left: 10, right: 5.\nhold f = p's total.\nf()"
             ),
             Value::Int(15)
         );
         assert_eq!(
-            value("let m = map{\"b\": 1, \"a\": 2}; let s = \"\"; for k in m { s = s + k; } s"),
+            value(
+                r#"hold m = table["b": 1, "a": 2].
+hold s = "".
+each k in m.
+  redo s = s + k.
+.each
+s"#
+            ),
             Value::Str("ba".to_string())
         );
         assert_eq!(
-            value("let m = map{\"a\": 2}; get(m, \"a\")").to_string(),
-            "Some(2)"
+            value(
+                r#"hold m = table["a": 2].
+get(m, "a")"#
+            )
+            .to_string(),
+            "got of 2"
         );
         let mut session = Session::new();
-        let empty = session.check_text("let m = map{};\n", Path::new("."));
+        let empty = session.check_text("hold m = table[].", Path::new("."));
         assert!(
-            empty.iter().any(|item| item.message.contains("empty map")),
+            empty
+                .iter()
+                .any(|item| item.message.contains("empty table")),
             "{empty:?}"
         );
         assert!(session
-            .check_text("let m: Map<str, int> = map{};\n", Path::new("."))
+            .check_text("hold m: table of text to whole = table[].", Path::new("."))
             .is_empty());
 
         let dir = scratch_dir("import-check");
         fs::create_dir_all(dir.join("pkg")).unwrap();
         fs::write(
             dir.join("lib.jtm"),
-            "fn add(x: int, y: int) -> int { x + y }\n",
+            r#"task add (x: whole, y: whole) whole.
+  x + y
+.add"#,
         )
         .unwrap();
         fs::write(
             dir.join("pkg/mod.jtm"),
-            "fn bump(n: int) -> int { n + 1 }\n",
+            r#"task bump (n: whole) whole.
+  n + 1
+.bump"#,
         )
         .unwrap();
-        let bad = Session::new().check_text("import \"lib.jtm\";\nadd(1, true);\n", &dir);
+        let bad = Session::new().check_text(
+            r#"open "lib.jtm".
+add(1, yes)."#,
+            &dir,
+        );
         assert!(
             bad.iter().any(|item| item.message.contains("type error")),
             "{bad:?}"
@@ -1285,7 +1602,9 @@ mod tests {
         let main = dir.join("main.jtm");
         fs::write(
             &main,
-            "import \"lib.jtm\";\nimport \"pkg\";\nadd(bump(1), 3)\n",
+            r#"open "lib.jtm".
+open "pkg".
+add(bump(1), 3)"#,
         )
         .unwrap();
         let mut tree = Session::with_tree();
@@ -1297,7 +1616,11 @@ mod tests {
     #[test]
     fn check_text_reports_types_without_running() {
         let mut session = Session::new();
-        let items = session.check_text("print(\"nope\");\nlet n: int = true;\n", Path::new("."));
+        let items = session.check_text(
+            r#"show "nope".
+hold n: whole = yes."#,
+            Path::new("."),
+        );
         assert!(
             items.iter().any(|item| item.message.contains("type error")),
             "{items:?}"
@@ -1305,17 +1628,17 @@ mod tests {
         assert!(items.iter().all(|item| !item.help.is_empty()));
         assert!(session.output().is_empty(), "{}", session.output());
         let mut clean = Session::new();
-        assert!(clean.check_text("let n = 1;\n", Path::new(".")).is_empty());
+        assert!(clean.check_text("hold n = 1.", Path::new(".")).is_empty());
     }
 
     #[test]
     fn tests_keep_going_after_one_fails() {
         let dir = scratch_dir("suite");
         let path = dir.join("suite.jtm");
-        let source = "fn test_ok() { assert(true); }\n\
-                      fn test_bad() { assert(false); }\n\
-                      fn test_later() { assert(1 == 1); }\n\
-                      fn test_args(n: int) { assert(n == 0); }\n";
+        let source = "task test_ok ().\n  assert(yes).\n.test_ok\n\
+                      task test_bad ().\n  assert(no).\n.test_bad\n\
+                      task test_later ().\n  assert(1 == 1).\n.test_later\n\
+                      task test_args (n: whole).\n  assert(n == 0).\n.test_args\n";
         fs::write(&path, source).unwrap();
         let mut session = Session::new();
         let outcomes = session.run_tests(&path).unwrap();
@@ -1397,22 +1720,76 @@ mod tests {
     fn bytecode_matches_the_tree_walk() {
         let snippets = [
             "1 + 2 * 3",
-            "false && true",
-            "true || false",
-            "fn flag(n: int) -> bool { print(n); n != 0 } flag(0) && flag(1)",
-            "fn flag(n: int) -> bool { print(n); n != 0 } flag(1) || flag(0)",
-            "let a = [1, 2, 3]; a[0] = 9; a[1] = a[0]; print(a);",
-            "let s = 0; for i in 0..4 { if i == 2 { continue; } s = s + i; } s",
-            "let n = 0; while n < 3 { n = n + 1; } n",
-            "fn down(n: int) -> int { if n == 0 { 0 } else { down(n - 1) } } down(63)",
-            "fn down(n: int) -> int { if n == 0 { 0 } else { down(n - 1) } } down(64)",
-            "fn add(a: int, b: int) -> int { a + b } let f = fn(x: int) -> int { add(x, 1) }; f(41)",
+            "no && yes",
+            "yes || no",
+            r#"task flag (n: whole) flag.
+  show n.
+  n != 0
+.flag
+flag(0) && flag(1)"#,
+            r#"task flag (n: whole) flag.
+  show n.
+  n != 0
+.flag
+flag(1) || flag(0)"#,
+            r#"hold a = list[1, 2, 3].
+redo a[0] = 9.
+redo a[1] = a[0].
+show a."#,
+            r#"hold s = 0.
+each i in 0..4.
+  ask i == 2.
+    skip.
+  .ask
+  redo s = s + i.
+.each
+s"#,
+            r#"hold n = 0.
+repeat while n < 3.
+  redo n = n + 1.
+.repeat
+n"#,
+            r#"task down (n: whole) whole.
+  ask n == 0.
+    0
+  else.
+    down(n - 1)
+  .ask
+.down
+down(63)"#,
+            r#"task down (n: whole) whole.
+  ask n == 0.
+    0
+  else.
+    down(n - 1)
+  .ask
+.down
+down(64)"#,
+            r#"task add (a: whole, b: whole) whole.
+  a + b
+.add
+hold f = task (x: whole) whole.
+  add(x, 1)
+.task
+f(41)"#,
             "\"a\" < \"b\"",
-            "fn add(x: int, y: int) -> int { x + y } let f = add; f(20, 22)",
-            "let id = fn<T>(x: T) -> T { x }; id(7)",
-            "let m = map{\"b\": 1, \"a\": 2}; let s = \"\"; for k in m { s = s + k; } s",
+            r#"task add (x: whole, y: whole) whole.
+  x + y
+.add
+hold f = add.
+f(20, 22)"#,
+            r#"hold id = task <T>(x: T) T.
+  x
+.task
+id(7)"#,
+            r#"hold m = table["b": 1, "a": 2].
+hold s = "".
+each k in m.
+  redo s = s + k.
+.each
+s"#,
             "1 / 0",
-            "assert(false);",
+            "assert(no).",
         ];
         for source in snippets {
             agree(source);

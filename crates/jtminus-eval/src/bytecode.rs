@@ -286,7 +286,7 @@ impl<'a> Compiler<'a> {
 
     fn jump_break(&mut self, span: Span) {
         if self.loops.is_empty() {
-            self.emit(Op::Fail(outside_loop(span, "break outside of a loop")));
+            self.emit(Op::Fail(outside_loop(span, "leave outside of a loop")));
             return;
         }
         let at = self.emit(Op::Jump { to: 0 });
@@ -295,7 +295,7 @@ impl<'a> Compiler<'a> {
 
     fn jump_continue(&mut self, span: Span) {
         if self.loops.is_empty() {
-            self.emit(Op::Fail(outside_loop(span, "continue outside of a loop")));
+            self.emit(Op::Fail(outside_loop(span, "skip outside of a loop")));
             return;
         }
         let to = self.loops.last().expect("loop").continue_to;
@@ -1570,7 +1570,7 @@ fn try_value(value: Value, span: Span) -> Result<TryOut, RuntimeError> {
         }
         other => Err(type_error(
             span,
-            format!("cannot use ? on {}", other.type_name()),
+            format!("cannot use `or back` on {}", other.type_name()),
         )),
     }
 }
@@ -1898,7 +1898,7 @@ fn to_int(value: Option<&Value>, span: Span) -> Result<Value, RuntimeError> {
             }),
         Some(other) => Err(type_error(
             span,
-            format!("cannot convert {} to int", other.type_name()),
+            format!("cannot convert {} to whole", other.type_name()),
         )),
         None => Err(type_error(span, "int needs a value")),
     }

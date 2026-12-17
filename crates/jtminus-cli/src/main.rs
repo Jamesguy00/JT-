@@ -319,49 +319,23 @@ fn read_entry(stdin: &io::Stdin) -> Option<String> {
     }
 }
 
-/// An entry is ready when braces, parentheses, and strings are closed.
-/// A `//` comment and the inside of a string do not count.
-/// A negative brace or parenthesis count ends the entry.
+/// An entry is ready when it parses, or when the failure is a finished
+/// mistake rather than an unclosed string, bracket, or clause.
 fn entry_complete(source: &str) -> bool {
-    let mut chars = source.chars().peekable();
-    let mut braces = 0i32;
-    let mut parens = 0i32;
-    let mut in_string = false;
-    while let Some(ch) = chars.next() {
-        if in_string {
-            match ch {
-                '\\' => {
-                    chars.next();
-                }
-                '"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match ch {
-            '/' if chars.peek() == Some(&'/') => {
-                chars.next();
-                while chars.next().is_some_and(|next| next != '\n') {}
-            }
-            '"' => in_string = true,
-            '{' => braces += 1,
-            '}' => {
-                braces -= 1;
-                if braces < 0 {
-                    return true;
-                }
-            }
-            '(' => parens += 1,
-            ')' => {
-                parens -= 1;
-                if parens < 0 {
-                    return true;
-                }
-            }
-            _ => {}
+    if source.trim().is_empty() {
+        return true;
+    }
+    match jtminus_syntax::parse(source) {
+        Ok(_) => true,
+        Err(error) => {
+            let message = error.message.as_str();
+            !(message == "unterminated string"
+                || message == "unterminated interpolation"
+                || message.starts_with("expected `.")
+                || message == "expected `)`"
+                || message == "expected `]`")
         }
     }
-    !in_string && braces == 0 && parens == 0
 }
 
 #[cfg(test)]
@@ -371,11 +345,11 @@ mod tests {
     #[test]
     fn a_closed_line_is_complete_and_an_open_brace_is_not() {
         assert!(entry_complete("1 + 2\n"));
-        assert!(!entry_complete("fn f() {\n"));
-        assert!(entry_complete("fn f() {\n  a + b\n}\n"));
+        assert!(!entry_complete("task f ().\n"));
+        assert!(entry_complete("task f ().\n  a + b\n.f\n"));
         assert!(!entry_complete("\"hi\n"));
-        assert!(entry_complete("// {\n1\n"));
-        assert!(entry_complete("}\n"));
+        assert!(entry_complete("note still open\n1\n"));
+        assert!(entry_complete(".ask\n"));
         assert!(entry_complete(")\n"));
         assert!(!entry_complete("(1 + 2\n"));
     }
