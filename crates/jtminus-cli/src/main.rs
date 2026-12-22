@@ -365,7 +365,7 @@ fn bench_command(extra: Option<String>) -> ExitCode {
     let cases = [
         (
             "fib",
-            "task fib (n).\n  ask n <= 1.\n    n\n  else.\n    fib(n - 1) + fib(n - 2)\n  .ask\n.fib\nshow fib(24).\n",
+            "task fib (n).\n  ask n <= 1.\n    n\n  else.\n    fib(n - 1) + fib(n - 2)\n  .ask\n.fib\nshow fib(16).\n",
         ),
         (
             "loop",
