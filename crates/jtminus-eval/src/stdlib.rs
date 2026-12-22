@@ -695,6 +695,22 @@ pub fn call(
                 Err(error) => err(&error.to_string()),
             })
         }
+        Builtin::ToJson => {
+            let value = values
+                .first()
+                .ok_or_else(|| fail(span, "to_json expects 1 argument"))?;
+            match encode_json(value) {
+                Ok(text) => Ok(Value::Str(text)),
+                Err(message) => Err(fail(span, message)),
+            }
+        }
+        Builtin::JsonGet => {
+            let (text, path) = two_text(&values, span, "json_get")?;
+            Ok(match json_get(&text, &path) {
+                Ok(found) => ok(Value::Str(found)),
+                Err(message) => err(&message),
+            })
+        }
         Builtin::Gunzip => {
             let bytes = bytes_at(&values, 0, span, "gunzip")?;
             let mut decoder = GzDecoder::new(bytes.as_slice());
@@ -1580,5 +1596,323 @@ fn fail(span: Span, detail: impl Into<String>) -> RuntimeError {
     RuntimeError {
         span,
         kind: RuntimeErrorKind::TypeError(detail.into()),
+    }
+}
+
+fn encode_json(value: &Value) -> Result<String, String> {
+    Ok(match value {
+        Value::Int(number) => number.to_string(),
+        Value::Float(bits) => {
+            let number = f64::from_bits(*bits);
+            if !number.is_finite() {
+                return Err("to_json cannot write a non-finite real".to_string());
+            }
+            number.to_string()
+        }
+        Value::Bool(true) => "true".to_string(),
+        Value::Bool(false) => "false".to_string(),
+        Value::Str(text) => json_string(text),
+        Value::Unit => "null".to_string(),
+        Value::Array(items) => {
+            let mut out = String::from("[");
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&encode_json(item)?);
+            }
+            out.push(']');
+            out
+        }
+        Value::Map(pairs) => {
+            let mut out = String::from("{");
+            for (index, (key, item)) in pairs.iter().enumerate() {
+                let Value::Str(name) = key else {
+                    return Err("to_json needs text keys".to_string());
+                };
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&json_string(name));
+                out.push(':');
+                out.push_str(&encode_json(item)?);
+            }
+            out.push('}');
+            out
+        }
+        Value::Enum {
+            name,
+            variant,
+            fields,
+        } if name == "Option" && variant == "None" => {
+            let _ = fields;
+            "null".to_string()
+        }
+        Value::Enum {
+            name,
+            variant,
+            fields,
+        } if name == "Option" && variant == "Some" => encode_json(&fields[0])?,
+        other => {
+            return Err(format!("to_json cannot write {}", other.type_name()));
+        }
+    })
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[derive(Clone, Debug)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(String),
+    Text(String),
+    List(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+fn json_get(text: &str, path: &str) -> Result<String, String> {
+    let value = parse_json(text)?;
+    let mut current = &value;
+    if !path.is_empty() {
+        for part in path.split('.') {
+            current = match current {
+                Json::Object(fields) => fields
+                    .iter()
+                    .find(|(name, _)| name == part)
+                    .map(|(_, value)| value)
+                    .ok_or_else(|| format!("no field `{part}`"))?,
+                Json::List(items) => {
+                    let index: usize = part
+                        .parse()
+                        .map_err(|_| format!("`{part}` is not a list index"))?;
+                    items.get(index).ok_or_else(|| format!("no item {index}"))?
+                }
+                _ => return Err(format!("cannot read `{part}`")),
+            };
+        }
+    }
+    Ok(match current {
+        Json::Null => "null".to_string(),
+        Json::Bool(true) => "true".to_string(),
+        Json::Bool(false) => "false".to_string(),
+        Json::Number(number) => number.clone(),
+        Json::Text(text) => text.clone(),
+        other => render_json(other),
+    })
+}
+
+fn render_json(value: &Json) -> String {
+    match value {
+        Json::Null => "null".to_string(),
+        Json::Bool(flag) => flag.to_string(),
+        Json::Number(number) => number.clone(),
+        Json::Text(text) => json_string(text),
+        Json::List(items) => {
+            let parts: Vec<String> = items.iter().map(render_json).collect();
+            format!("[{}]", parts.join(","))
+        }
+        Json::Object(fields) => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(name, value)| format!("{}:{}", json_string(name), render_json(value)))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn parse_json(text: &str) -> Result<Json, String> {
+    let mut parser = JsonParser {
+        bytes: text.as_bytes(),
+        index: 0,
+    };
+    let value = parser.value()?;
+    parser.skip();
+    if parser.index != parser.bytes.len() {
+        return Err("extra text after JSON".to_string());
+    }
+    Ok(value)
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    index: usize,
+}
+
+impl JsonParser<'_> {
+    fn skip(&mut self) {
+        while self
+            .bytes
+            .get(self.index)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            self.index += 1;
+        }
+    }
+
+    fn value(&mut self) -> Result<Json, String> {
+        self.skip();
+        match self.bytes.get(self.index).copied() {
+            Some(b'n') => self.literal(b"null", Json::Null),
+            Some(b't') => self.literal(b"true", Json::Bool(true)),
+            Some(b'f') => self.literal(b"false", Json::Bool(false)),
+            Some(b'"') => Ok(Json::Text(self.string()?)),
+            Some(b'[') => self.list(),
+            Some(b'{') => self.object(),
+            Some(b'-') | Some(b'0'..=b'9') => self.number(),
+            _ => Err("expected a JSON value".to_string()),
+        }
+    }
+
+    fn literal(&mut self, word: &[u8], value: Json) -> Result<Json, String> {
+        if self.bytes.get(self.index..self.index + word.len()) == Some(word) {
+            self.index += word.len();
+            Ok(value)
+        } else {
+            Err("expected a JSON value".to_string())
+        }
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.index += 1;
+        let mut out = String::new();
+        while let Some(byte) = self.bytes.get(self.index).copied() {
+            self.index += 1;
+            match byte {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let escaped = self
+                        .bytes
+                        .get(self.index)
+                        .copied()
+                        .ok_or_else(|| "unterminated JSON string".to_string())?;
+                    self.index += 1;
+                    out.push(match escaped {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        _ => return Err("unsupported JSON escape".to_string()),
+                    });
+                }
+                _ => {
+                    let start = self.index - 1;
+                    let width = utf8_width(byte);
+                    let end = start + width;
+                    let slice = self
+                        .bytes
+                        .get(start..end)
+                        .ok_or_else(|| "invalid JSON text".to_string())?;
+                    out.push_str(
+                        std::str::from_utf8(slice).map_err(|_| "invalid JSON text".to_string())?,
+                    );
+                    self.index = end;
+                }
+            }
+        }
+        Err("unterminated JSON string".to_string())
+    }
+
+    fn number(&mut self) -> Result<Json, String> {
+        let start = self.index;
+        if self.bytes.get(self.index) == Some(&b'-') {
+            self.index += 1;
+        }
+        while self.bytes.get(self.index).is_some_and(|byte| {
+            byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E' | b'+' | b'-')
+        }) {
+            self.index += 1;
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.index])
+            .map_err(|_| "invalid JSON number".to_string())?;
+        if text.parse::<f64>().is_err() {
+            return Err("invalid JSON number".to_string());
+        }
+        Ok(Json::Number(text.to_string()))
+    }
+
+    fn list(&mut self) -> Result<Json, String> {
+        self.index += 1;
+        let mut items = Vec::new();
+        self.skip();
+        if self.bytes.get(self.index) == Some(&b']') {
+            self.index += 1;
+            return Ok(Json::List(items));
+        }
+        loop {
+            items.push(self.value()?);
+            self.skip();
+            match self.bytes.get(self.index).copied() {
+                Some(b',') => self.index += 1,
+                Some(b']') => {
+                    self.index += 1;
+                    return Ok(Json::List(items));
+                }
+                _ => return Err("expected `,` or `]`".to_string()),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<Json, String> {
+        self.index += 1;
+        let mut fields = Vec::new();
+        self.skip();
+        if self.bytes.get(self.index) == Some(&b'}') {
+            self.index += 1;
+            return Ok(Json::Object(fields));
+        }
+        loop {
+            self.skip();
+            if self.bytes.get(self.index) != Some(&b'"') {
+                return Err("expected a JSON field name".to_string());
+            }
+            let name = self.string()?;
+            self.skip();
+            if self.bytes.get(self.index) != Some(&b':') {
+                return Err("expected `:`".to_string());
+            }
+            self.index += 1;
+            let value = self.value()?;
+            fields.push((name, value));
+            self.skip();
+            match self.bytes.get(self.index).copied() {
+                Some(b',') => self.index += 1,
+                Some(b'}') => {
+                    self.index += 1;
+                    return Ok(Json::Object(fields));
+                }
+                _ => return Err("expected `,` or `}`".to_string()),
+            }
+        }
+    }
+}
+
+fn utf8_width(byte: u8) -> usize {
+    if byte < 0x80 {
+        1
+    } else if byte < 0xE0 {
+        2
+    } else if byte < 0xF0 {
+        3
+    } else {
+        4
     }
 }

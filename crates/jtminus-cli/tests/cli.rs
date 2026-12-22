@@ -521,6 +521,19 @@ fn explain_and_beginner_mode_and_exercises() {
 }
 
 #[test]
+fn json_round_trip() {
+    let path = std::env::temp_dir().join("jtminus-json.jtm");
+    fs::write(
+        &path,
+        "hold body = to_json(table[\"n\": \"2\"]).\nshow body.\npick json_get(body, \"n\").\n  case done of text.\n    show text.\n  case stuck of problem.\n    show problem.\n.pick\n",
+    )
+    .unwrap();
+    let output = jtminus(&["run", path.to_str().unwrap()], None);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "{\"n\":\"2\"}\n2\n");
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

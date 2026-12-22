@@ -2636,6 +2636,17 @@ impl<'a> Cx<'a> {
                 let pair = self.pair_ty(self.int, self.bool_ty);
                 self.result_ty(pair, self.str_ty)
             }
+            Builtin::ToJson => {
+                if let Some(arg) = args.first().copied() {
+                    self.eval_expr(arg, None);
+                }
+                self.str_ty
+            }
+            Builtin::JsonGet => {
+                text(self, 0);
+                text(self, 1);
+                self.result_ty(self.str_ty, self.str_ty)
+            }
             Builtin::ReadBytes | Builtin::Gunzip | Builtin::Gzip => {
                 if which == Builtin::ReadBytes {
                     text(self, 0);

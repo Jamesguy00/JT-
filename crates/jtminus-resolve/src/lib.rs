@@ -162,6 +162,8 @@ pub fn builtin_seed() -> ResolveSeed {
             ("sha256".to_string(), builtin(Builtin::Sha256, 1)),
             ("gzip".to_string(), builtin(Builtin::Gzip, 1)),
             ("gunzip".to_string(), builtin(Builtin::Gunzip, 1)),
+            ("to_json".to_string(), builtin(Builtin::ToJson, 1)),
+            ("json_get".to_string(), builtin(Builtin::JsonGet, 2)),
         ],
         global_count: 0,
         function_count: 0,

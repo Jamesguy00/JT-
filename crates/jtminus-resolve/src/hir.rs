@@ -157,6 +157,8 @@ pub enum Builtin {
     Sha256,
     Gzip,
     Gunzip,
+    ToJson,
+    JsonGet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
