@@ -24,7 +24,7 @@ A table literal is `table[key: value, ...]`. Pairs stay in source order. A repea
 
 ## Imports
 
-An import path is relative to the importing file. A path that names a file is that file. A path with no extension tries `path.jtm` and then `path/mod.jtm`. There is no package search path yet. Calls to imported functions check the parameter and return types from the imported signature.
+An import path is relative to the importing file. A path that names a file is that file. A path with no extension tries `path.jtm` and then `path/mod.jtm`. If those files are missing and the name has no slash, the nearest `jt.pkg` may name a dependency. The dependency path is relative to that `jt.pkg`, and the opened file is the dependency's `main` line, or `main.jtm`. Calls to imported functions check the parameter and return types from the imported signature.
 
 ## Surface syntax
 
@@ -41,3 +41,7 @@ Library names are English verbs, the same style as `split`, `join`, and `read`. 
 ## Editor
 
 `jtminus lsp` completes names that are visible at the cursor, jumps to a definition in the same file, and highlights keywords, comments, strings, numbers, and calls. A name brought in from another file can be completed. Its definition is not in this buffer, so go to definition has no location for it.
+
+## Tooling
+
+A project is a directory with `jt.pkg`. Packages are local paths, not a registry. `jtminus lint` reports an unused `hold` as a warning and exits with status 1. Documentation is the `note` lines immediately above a task. Debugging prints a call trace. The playground listens only on `127.0.0.1`.

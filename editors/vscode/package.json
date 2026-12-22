@@ -1,0 +1,30 @@
+{
+  "name": "jtminus",
+  "displayName": "JT-",
+  "description": "Seal syntax, diagnostics, completion, and go to definition for JT-.",
+  "version": "0.1.0",
+  "publisher": "jtminus",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:jtminus"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "jtminus",
+        "extensions": [
+          ".jtm"
+        ],
+        "aliases": [
+          "JT-"
+        ]
+      }
+    ]
+  }
+}

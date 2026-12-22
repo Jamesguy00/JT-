@@ -15,6 +15,7 @@ use jtminus_eval::{EvalError, Output, RuntimeErrorKind, Session, Value};
 use jtminus_syntax::{format_source, render, Diagnostic};
 
 mod lsp;
+mod playground;
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -25,6 +26,13 @@ fn main() -> ExitCode {
         Some("test") => test_command(args.next(), args.collect()),
         Some("fmt") => fmt_command(args.next(), args.next()),
         Some("lsp") => lsp_command(args.next()),
+        Some("new") => new_command(args.next(), args.next()),
+        Some("add") => add_command(args.next(), args.next()),
+        Some("build") => build_command(args.next()),
+        Some("lint") => lint_command(args.next(), args.next()),
+        Some("doc") => doc_command(args.next(), args.next()),
+        Some("debug") => debug_command(args.next(), args.collect()),
+        Some("playground") => playground::serve(args.next(), args.next()),
         Some("--version") | Some("-V") | Some("version") => version_command(),
         Some("update") => update_command(),
         Some("uninstall") => uninstall_command(),
@@ -128,10 +136,216 @@ fn usage() {
     eprintln!("       jtminus check <file.jtm>");
     eprintln!("       jtminus test <file.jtm> [filter]");
     eprintln!("       jtminus fmt <file.jtm>");
+    eprintln!("       jtminus lint <file.jtm>");
+    eprintln!("       jtminus doc <file.jtm>");
+    eprintln!("       jtminus debug <file.jtm>");
+    eprintln!("       jtminus playground [port]");
+    eprintln!("       jtminus new <name>");
+    eprintln!("       jtminus add <path>");
+    eprintln!("       jtminus build");
     eprintln!("       jtminus lsp");
     eprintln!("       jtminus --version");
     eprintln!("       jtminus update");
     eprintln!("       jtminus uninstall");
+}
+
+fn new_command(name: Option<String>, extra: Option<String>) -> ExitCode {
+    let Some(name) = name else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() || name.contains(['/', '\\']) || name.is_empty() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let root = PathBuf::from(&name);
+    if root.exists() {
+        eprintln!("error: {name} already exists");
+        return ExitCode::from(1);
+    }
+    if let Err(error) = fs::create_dir(&root) {
+        eprintln!("error: could not create {name}: {error}");
+        return ExitCode::from(1);
+    }
+    let manifest = format!("name {name}\nmain main.jtm\n");
+    let source = "show \"hello\".\n";
+    if fs::write(root.join("jt.pkg"), manifest).is_err()
+        || fs::write(root.join("main.jtm"), source).is_err()
+    {
+        eprintln!("error: could not write the new project");
+        return ExitCode::from(1);
+    }
+    println!("created {name}");
+    ExitCode::SUCCESS
+}
+
+fn add_command(path: Option<String>, extra: Option<String>) -> ExitCode {
+    let Some(path) = path else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let manifest = PathBuf::from("jt.pkg");
+    let Ok(mut text) = fs::read_to_string(&manifest) else {
+        eprintln!("error: no jt.pkg in this directory");
+        return ExitCode::from(1);
+    };
+    let alias = Path::new(&path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("pkg");
+    if text
+        .lines()
+        .any(|line| line.trim() == format!("depend {alias} {path}"))
+    {
+        println!("already added {alias}");
+        return ExitCode::SUCCESS;
+    }
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!("depend {alias} {path}\n"));
+    if let Err(error) = fs::write(&manifest, text) {
+        eprintln!("error: could not write jt.pkg: {error}");
+        return ExitCode::from(1);
+    }
+    println!("added {alias}");
+    ExitCode::SUCCESS
+}
+
+fn build_command(extra: Option<String>) -> ExitCode {
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let Ok(text) = fs::read_to_string("jt.pkg") else {
+        eprintln!("error: no jt.pkg in this directory");
+        return ExitCode::from(1);
+    };
+    let main = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("main "))
+        .unwrap_or("main.jtm")
+        .trim();
+    check_file(main)
+}
+
+fn lint_command(path: Option<String>, extra: Option<String>) -> ExitCode {
+    let Some(path) = path else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let checked = check_file(&path);
+    if checked != ExitCode::SUCCESS {
+        return checked;
+    }
+    let Ok(source) = fs::read_to_string(&path) else {
+        return ExitCode::from(1);
+    };
+    let mut warned = false;
+    for (index, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("hold ") else {
+            continue;
+        };
+        let name = rest.split([' ', ':', '=']).next().unwrap_or("").trim();
+        if name.is_empty() || name == "_" {
+            continue;
+        }
+        let uses = source
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .filter(|word| *word == name)
+            .count();
+        if uses <= 1 {
+            warned = true;
+            eprintln!("warning: `{name}` is never used");
+            eprintln!("  --> {path}:{}:1", index + 1);
+            eprintln!("  = help: Use `{name}`, or remove the binding.");
+        }
+    }
+    if warned {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn doc_command(path: Option<String>, extra: Option<String>) -> ExitCode {
+    let Some(path) = path else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let Ok(source) = fs::read_to_string(&path) else {
+        eprintln!("error: could not read {path}");
+        return ExitCode::from(1);
+    };
+    let Ok(ast) = jtminus_syntax::parse(&source) else {
+        return check_file(&path);
+    };
+    println!("# {path}");
+    println!();
+    let lines: Vec<&str> = source.lines().collect();
+    for function in &ast.functions {
+        let line = jtminus_syntax::LineMap::new(&source)
+            .line_col(function.name_span.start)
+            .0 as usize;
+        let mut notes = Vec::new();
+        let mut cursor = line.saturating_sub(1);
+        while cursor > 0 {
+            cursor -= 1;
+            let text = lines.get(cursor).map(|line| line.trim()).unwrap_or("");
+            if let Some(note) = text.strip_prefix("note ") {
+                notes.push(note.to_string());
+            } else if text.is_empty() {
+                continue;
+            } else {
+                break;
+            }
+        }
+        notes.reverse();
+        print!("## {}", function.name);
+        if !function.params.is_empty() {
+            let names: Vec<&str> = function
+                .params
+                .iter()
+                .map(|param| param.name.as_str())
+                .collect();
+            print!(" ({})", names.join(", "));
+        }
+        println!();
+        println!();
+        for note in notes {
+            println!("{note}");
+            println!();
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn debug_command(path: Option<String>, rest: Vec<String>) -> ExitCode {
+    let Some(path) = path else {
+        usage();
+        return ExitCode::from(2);
+    };
+    // The virtual machines print `trace name` when this variable is set.
+    env::set_var("JTMINUS_TRACE", "1");
+    let args = if rest.first().map(String::as_str) == Some("--") {
+        rest.into_iter().skip(1).collect()
+    } else {
+        rest
+    };
+    run_file(&path, args)
 }
 
 fn lsp_command(extra: Option<String>) -> ExitCode {

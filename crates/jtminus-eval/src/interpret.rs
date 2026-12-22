@@ -569,6 +569,9 @@ impl Vm<'_> {
             }
             .into());
         }
+        if std::env::var_os("JTMINUS_TRACE").is_some() {
+            eprintln!("trace {}", self.functions[index].name);
+        }
         let local_count = self.functions[index].local_count as usize;
         let body = self.functions[index].body;
         let mut locals = vec![Value::Unit; local_count];

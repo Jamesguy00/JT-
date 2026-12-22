@@ -1192,6 +1192,9 @@ impl<'a> Machine<'a> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         self.guard_depth(span)?;
+        if std::env::var_os("JTMINUS_TRACE").is_some() {
+            eprintln!("trace {}", self.functions[index].name);
+        }
         let local_count = self.functions[index].local_count as usize;
         let cached = self.fn_cache.get(&index).cloned();
         let code = if let Some(code) = cached {

@@ -82,10 +82,10 @@ The one-line installer and Homebrew download assets from a GitHub Release. Those
 - Types: `whole`, `real`, `flag`, `text`, `bytes`, `none`, lists, sets, task types, forms, choices, `maybe of T`, `outcome of T, E`, `pair of A, B`, and generic tasks, forms, and choices. `promise` / `fulfill` and `T: Show` share behaviour. `each` walks a form that fulfills `Next`. `error` and `fail` name a custom failure.
 - Control flow: `ask`, `repeat`, `each`, `skip`, `leave`, exhaustive `pick`, and `or back`.
 - Tasks, methods, and closures that capture by value. A task name and a bound method are values. A closure may take type parameters, as in `task <T> (x: T) T.` ... `.task`.
-- `open "file.jtm".`, loaded once, with cycles rejected. A path without an extension also loads `name.jtm` or `name/mod.jtm`. Calls check the opened parameter types. A file that marks any name `shared` publishes only those names. `sharing` narrows one `open`.
+- `open "file.jtm".`, loaded once, with cycles rejected. A path without an extension also loads `name.jtm` or `name/mod.jtm`. A bare name can also load a package named in `jt.pkg`. Calls check the opened parameter types. A file that marks any name `shared` publishes only those names. `sharing` narrows one `open`.
 - Built-ins cover strings, lists, tables, sets, bytes, files, paths, arguments, standard input, processes, logging, tests, patterns, CSV, encodings, SHA-256, and gzip. `SPEC.md` lists each call. File failures are `outcome` values. `table of K to V` keeps keys in insertion order. `set[a, b]` is a set. Text compares with `<`, `<=`, `>`, and `>=`.
 - `examples/tool.jtm` is a command-line tool written in JT-. It reads arguments and standard input, walks files, logs, and has tests. `examples/library.jtm` prints a short library tour.
-- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `task test_...` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics, answers a hover on an error, completes names in scope, jumps to a definition, and highlights Seal tokens.
+- `jtminus run file.jtm`, `jtminus check`, `jtminus test`, `jtminus fmt`, `jtminus lint`, `jtminus doc`, `jtminus debug`, `jtminus new`, `jtminus add`, `jtminus build`, `jtminus playground`, and `jtminus lsp`. A REPL starts when `jtminus` is given no arguments. `jtminus test` runs every `task test_...` and keeps going after a failure. `jtminus lsp` publishes those same diagnostics, answers a hover on an error, completes names in scope, jumps to a definition, and highlights Seal tokens. The VS Code extension is `editors/vscode`.
 - A bytecode VM runs programs. It agrees with the tree-walk interpreter, including the 64-frame call limit.
 - Diagnostics that show the file, line, column, the source line, and a `help:` line with one way to fix the error. Type parameters appear by name.
 - `examples/tiny.jtm`, an interpreter for a small expression language, written in JT-. Names live in a map, source can come from a file, and `jtminus test examples/tiny.jtm` checks the suite. `jtminus run examples/tiny_run.jtm` prints `64`.
@@ -94,14 +94,13 @@ The one-line installer and Homebrew download assets from a GitHub Release. Those
 
 These are the gaps between this implementation and a language you would reach for the way you reach for Python or Rust. The order is the build order.
 
-1. **Phase 3. Tooling.** Packages, builds, editors, debugging, docs, and a playground.
-2. **Phase 4. Performance.** Benchmarks, a faster runtime, and a Wasm build.
-3. **Phase 5. Learner experience.** Error codes, The JT- Book, a reference, and exercises.
-4. **Phase 6. Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
-5. **Phase 7. Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
-6. **Phase 8. A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
+1. **Phase 4. Performance.** Benchmarks, a faster runtime, and a Wasm build.
+2. **Phase 5. Learner experience.** Error codes, The JT- Book, a reference, and exercises.
+3. **Phase 6. Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
+4. **Phase 7. Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
+5. **Phase 8. A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
 
-The next piece of work is tooling in `ROADMAP.md`.
+The next piece of work is performance in `ROADMAP.md`.
 
 ## A first program
 
@@ -128,6 +127,8 @@ cargo run -p jtminus-cli -- run examples/arithmetic.jtm
 cargo run -p jtminus-cli -- check examples/words.jtm
 cargo run -p jtminus-cli -- test examples/tests.jtm
 cargo run -p jtminus-cli -- fmt examples/tests.jtm
+cargo run -p jtminus-cli -- lint examples/tests.jtm
+cargo run -p jtminus-cli -- doc examples/fibonacci.jtm
 cargo run -p jtminus-cli -- lsp
 cargo run -p jtminus-cli -- test examples/tiny.jtm
 cargo run -p jtminus-cli -- run examples/tiny_run.jtm

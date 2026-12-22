@@ -63,7 +63,61 @@ fn import_candidate(dir: &Path, import_path: &str) -> PathBuf {
             return module;
         }
     }
+    if let Some(package) = package_main(dir, import_path) {
+        return package;
+    }
     direct
+}
+
+/// A dependency named in the nearest `jt.pkg`, walking up from `dir`.
+fn package_main(dir: &Path, name: &str) -> Option<PathBuf> {
+    if name.contains('/') || name.contains('\\') || name.ends_with(".jtm") {
+        return None;
+    }
+    let mut cursor = dir.to_path_buf();
+    loop {
+        let manifest = cursor.join("jt.pkg");
+        if manifest.is_file() {
+            let text = std::fs::read_to_string(&manifest).ok()?;
+            for line in text.lines() {
+                let line = line.trim();
+                let Some(rest) = line.strip_prefix("depend ") else {
+                    continue;
+                };
+                let mut parts = rest.split_whitespace();
+                let Some(alias) = parts.next() else {
+                    continue;
+                };
+                let Some(path) = parts.next() else {
+                    continue;
+                };
+                if alias != name {
+                    continue;
+                }
+                let root = cursor.join(path);
+                let main = package_entry(&root);
+                if main.is_file() {
+                    return Some(main);
+                }
+            }
+            return None;
+        }
+        if !cursor.pop() {
+            return None;
+        }
+    }
+}
+
+fn package_entry(root: &Path) -> PathBuf {
+    let manifest = root.join("jt.pkg");
+    if let Ok(text) = std::fs::read_to_string(manifest) {
+        for line in text.lines() {
+            if let Some(main) = line.trim().strip_prefix("main ") {
+                return root.join(main.trim());
+            }
+        }
+    }
+    root.join("main.jtm")
 }
 
 /// A runtime value.

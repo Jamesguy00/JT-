@@ -335,6 +335,147 @@ fn reports_version_update_and_uninstall() {
 }
 
 #[test]
+fn creates_a_project_adds_a_package_and_writes_docs() {
+    let root = std::env::temp_dir().join(format!("jtminus-phase3-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root).unwrap();
+    let bin = env!("CARGO_BIN_EXE_jtminus");
+    let created = Command::new(bin)
+        .current_dir(&root)
+        .args(["new", "demo"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    assert!(root.join("demo/jt.pkg").is_file());
+    assert!(root.join("demo/main.jtm").is_file());
+
+    let pkg = root.join("greet");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("jt.pkg"), "name greet\nmain main.jtm\n").unwrap();
+    fs::write(
+        pkg.join("main.jtm"),
+        "shared task hello () text.\n  yield \"hi\".\n.hello\n",
+    )
+    .unwrap();
+    let added = Command::new(bin)
+        .current_dir(root.join("demo"))
+        .args(["add", "../greet"])
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    fs::write(
+        root.join("demo/main.jtm"),
+        "open \"greet\".\nshow hello().\n",
+    )
+    .unwrap();
+    let built = Command::new(bin)
+        .current_dir(root.join("demo"))
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let ran = Command::new(bin)
+        .current_dir(root.join("demo"))
+        .args(["run", "main.jtm"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}", text(&ran.stderr));
+    assert_eq!(text(&ran.stdout), "hi\n");
+
+    fs::write(
+        root.join("demo/main.jtm"),
+        "note Says hello.\ntask hello ().\n  show \"hi\".\n.hello\nhold unused = 1.\nhello().\n",
+    )
+    .unwrap();
+    let docs = Command::new(bin)
+        .current_dir(root.join("demo"))
+        .args(["doc", "main.jtm"])
+        .output()
+        .unwrap();
+    assert!(docs.status.success(), "{}", text(&docs.stderr));
+    let doc_text = text(&docs.stdout);
+    assert!(doc_text.contains("## hello"), "{doc_text}");
+    assert!(doc_text.contains("Says hello."), "{doc_text}");
+    let lint = Command::new(bin)
+        .current_dir(root.join("demo"))
+        .args(["lint", "main.jtm"])
+        .output()
+        .unwrap();
+    assert_eq!(lint.status.code(), Some(1));
+    assert!(text(&lint.stderr).contains("unused"));
+    let debug = Command::new(bin)
+        .current_dir(root.join("demo"))
+        .args(["debug", "main.jtm"])
+        .output()
+        .unwrap();
+    assert!(
+        text(&debug.stderr).contains("trace hello"),
+        "{}",
+        text(&debug.stderr)
+    );
+    let formatted = Command::new(bin)
+        .current_dir(root.join("demo"))
+        .args(["fmt", "main.jtm"])
+        .output()
+        .unwrap();
+    assert!(formatted.status.success(), "{}", text(&formatted.stderr));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn playground_runs_a_program() {
+    let bin = env!("CARGO_BIN_EXE_jtminus");
+    let port = 18000 + (std::process::id() % 1000) as u16;
+    let mut child = Command::new(bin)
+        .args(["playground", &port.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = false;
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(ready, "playground did not start");
+    let page = http_get(port, "/");
+    assert!(page.contains("JT- playground"), "{page}");
+    let ran = http_post(port, "/run", "show \"hello\".\n");
+    assert!(ran.contains("hello"), "{ran}");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn http_get(port: u16, path: &str) -> String {
+    http_exchange(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+fn http_post(port: u16, path: &str, body: &str) -> String {
+    http_exchange(
+        port,
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
+
+fn http_exchange(port: u16, request: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

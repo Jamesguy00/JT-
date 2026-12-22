@@ -21,6 +21,7 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Seal, chosen on 17 December 2026. The surface is `task`, `hold`, `ask`, `each`, `form`, `choice`, `pick`, and `note`. `SPEC.md` describes that spelling. A file that marks a name `shared` publishes only its shared names. `sharing` narrows one `open`.
 - [x] Core language. `promise` and `fulfill` name shared behaviour. `task present <T: Show>` requires that promise. `each` walks a form that fulfills `Next`. `pair[a, b]` is a two-value product. `error` and `fail` name a custom failure. `examples/promises.jtm` runs all four.
 - [x] Standard library. Strings, lists, tables, sets, bytes, files, paths, arguments, standard input, processes, logging, tests, patterns, CSV, encodings, SHA-256, and gzip. `examples/tool.jtm` reads arguments and standard input, walks files, logs, and has tests. `examples/library.jtm` prints a short tour.
+- [x] Tooling. `jtminus new` creates a project, `jtminus add` records a local package, `open` loads that package, `jtminus build`, `fmt`, `lint`, `test`, and `doc` cover the edit loop, `jtminus debug` traces calls, `jtminus playground` runs a program in the browser, and `editors/vscode` starts the language server for completion and go to definition.
 
 That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, and an installer. The JT- compiler itself is still the Rust code in this repository. macOS builds are not signed or notarized.
 
@@ -28,12 +29,11 @@ That is a typed language with files, strings, maps, tests, formatting, a bytecod
 
 Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`. Decisions that the language leaves open are recorded in `DECISIONS.md`.
 
-1. **Phase 3. Tooling.** Packages, builds, editors, debugging, docs, and a playground. Done when a developer creates a project with one command, adds a package, edits with completion and go to definition, formats and lints, runs tests, and generates docs.
-2. **Phase 4. Performance.** Benchmarks in CI, a faster VM, and a decision among a JIT, native code, and an optimizing VM. A Wasm build and published comparisons.
-3. **Phase 5. Learner experience.** Error codes, `jtminus explain`, warnings, a beginner mode, The JT- Book, a language reference, examples, exercises, and guided projects.
-4. **Phase 6. Apps.** JSON, TCP, TLS, HTTP, a web framework, WebSockets, an AI API client, SQLite, and a sample chat app.
-5. **Phase 7. Self-host.** A JT- lexer, parser, checker, compiler, and VM, checked against the Rust engine, then a bootstrap whose output matches.
-6. **Phase 8. Ecosystem and 1.0.** Semver, a changelog, the spec, docs, license, contribution guide, and CI on Linux, macOS, and Windows.
+1. **Phase 4. Performance.** Benchmarks in CI, a faster VM, and a decision among a JIT, native code, and an optimizing VM. A Wasm build and published comparisons.
+2. **Phase 5. Learner experience.** Error codes, `jtminus explain`, warnings, a beginner mode, The JT- Book, a language reference, examples, exercises, and guided projects.
+3. **Phase 6. Apps.** JSON, TCP, TLS, HTTP, a web framework, WebSockets, an AI API client, SQLite, and a sample chat app.
+4. **Phase 7. Self-host.** A JT- lexer, parser, checker, compiler, and VM, checked against the Rust engine, then a bootstrap whose output matches.
+5. **Phase 8. Ecosystem and 1.0.** Semver, a changelog, the spec, docs, license, contribution guide, and CI on Linux, macOS, and Windows.
 
 ## Design decisions
 
@@ -46,7 +46,7 @@ Work proceeds in this order. Each item should land with tests and an update to `
 - One operand of a numeric operator may be an integer when the other is a float. The integer is promoted and the result is a float. No other implicit conversions.
 - Call depth is 64 frames because the tree walk uses the native stack. A VM must enforce the same limit.
 - The standard library is part of the language. Programs should be able to handle files, strings, and maps without a helper written in another language.
-- `open` stays a path relative to the opening file until a library search path has a real need. Cycles are errors. A file runs once.
+- `open` looks beside the opening file, then at a package named in the nearest `jt.pkg`. Cycles are errors. A file runs once.
 
 ## Grammar
 
