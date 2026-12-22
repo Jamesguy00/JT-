@@ -9,3 +9,5 @@
 | `examples/tool.jtm` | A command-line tool with tests |
 | `examples/tiny.jtm` | A small language written in JT- |
 | `examples/error.jtm` | A runtime error with a help line |
+| `examples/apps.jtm` | SQLite, config, and a job |
+| `examples/chat.jtm` | A chat page and a hosted model |

@@ -2750,6 +2750,156 @@ impl<'a> Cx<'a> {
                     self.result_ty(self.bytes_ty, self.str_ty)
                 }
             }
+            Builtin::TcpListen
+            | Builtin::TcpAccept
+            | Builtin::TcpRecv
+            | Builtin::TcpClose
+            | Builtin::HttpGet
+            | Builtin::HttpServe
+            | Builtin::HttpNext
+            | Builtin::HttpOpen
+            | Builtin::HttpChunk
+            | Builtin::SseNext
+            | Builtin::TlsRecv
+            | Builtin::TlsClose
+            | Builtin::WsConnect
+            | Builtin::WsRecv
+            | Builtin::WsClose
+            | Builtin::WsAccept
+            | Builtin::DbOpen
+            | Builtin::DbClose
+            | Builtin::PgOpen
+            | Builtin::PgClose
+            | Builtin::ModelReply
+            | Builtin::ModelStream
+            | Builtin::ConfigRead => {
+                if matches!(
+                    which,
+                    Builtin::TcpListen
+                        | Builtin::TcpAccept
+                        | Builtin::TcpRecv
+                        | Builtin::TcpClose
+                        | Builtin::HttpServe
+                        | Builtin::HttpNext
+                        | Builtin::HttpChunk
+                        | Builtin::SseNext
+                        | Builtin::TlsRecv
+                        | Builtin::TlsClose
+                        | Builtin::WsRecv
+                        | Builtin::WsClose
+                        | Builtin::WsAccept
+                        | Builtin::DbClose
+                        | Builtin::PgClose
+                ) {
+                    self.expect_int_arg(args.first().copied(), span);
+                } else {
+                    text(self, 0);
+                }
+                if matches!(
+                    which,
+                    Builtin::HttpPath | Builtin::HttpMethod | Builtin::HttpBody
+                ) {
+                    self.str_ty
+                } else if matches!(
+                    which,
+                    Builtin::TcpClose
+                        | Builtin::TlsClose
+                        | Builtin::WsClose
+                        | Builtin::DbClose
+                        | Builtin::PgClose
+                ) {
+                    self.result_ty(self.unit, self.str_ty)
+                } else if matches!(
+                    which,
+                    Builtin::TcpListen
+                        | Builtin::TcpAccept
+                        | Builtin::HttpServe
+                        | Builtin::HttpNext
+                        | Builtin::HttpOpen
+                        | Builtin::WsConnect
+                        | Builtin::WsAccept
+                        | Builtin::DbOpen
+                        | Builtin::PgOpen
+                        | Builtin::ModelStream
+                ) {
+                    self.result_ty(self.int, self.str_ty)
+                } else {
+                    self.result_ty(self.str_ty, self.str_ty)
+                }
+            }
+            Builtin::TcpConnect | Builtin::TlsConnect => {
+                text(self, 0);
+                self.expect_int_arg(args.get(1).copied(), span);
+                self.result_ty(self.int, self.str_ty)
+            }
+            Builtin::TcpSend | Builtin::TlsSend | Builtin::WsSend | Builtin::HttpPost => {
+                if which == Builtin::HttpPost {
+                    text(self, 0);
+                    text(self, 1);
+                    self.result_ty(self.str_ty, self.str_ty)
+                } else {
+                    self.expect_int_arg(args.first().copied(), span);
+                    text(self, 1);
+                    self.result_ty(self.unit, self.str_ty)
+                }
+            }
+            Builtin::HttpPath | Builtin::HttpMethod | Builtin::HttpBody => {
+                self.expect_int_arg(args.first().copied(), span);
+                self.str_ty
+            }
+            Builtin::HttpReply => {
+                self.expect_int_arg(args.first().copied(), span);
+                self.expect_int_arg(args.get(1).copied(), span);
+                text(self, 2);
+                self.result_ty(self.unit, self.str_ty)
+            }
+            Builtin::DbExec | Builtin::DbQuery | Builtin::PgExec | Builtin::PgQuery => {
+                self.expect_int_arg(args.first().copied(), span);
+                text(self, 1);
+                if matches!(which, Builtin::DbQuery | Builtin::PgQuery) {
+                    self.result_ty(self.str_ty, self.str_ty)
+                } else {
+                    self.result_ty(self.unit, self.str_ty)
+                }
+            }
+            Builtin::Hmac => {
+                if let Some(arg) = args.first().copied() {
+                    let ty = self.eval_expr(arg, Some(self.bytes_ty));
+                    self.unify(ty, self.bytes_ty, span);
+                }
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, Some(self.bytes_ty));
+                    self.unify(ty, self.bytes_ty, span);
+                }
+                self.str_ty
+            }
+            Builtin::RandomBytes => {
+                self.expect_int_arg(args.first().copied(), span);
+                self.bytes_ty
+            }
+            Builtin::SecretHash => {
+                text(self, 0);
+                text(self, 1);
+                self.str_ty
+            }
+            Builtin::SecretOk => {
+                text(self, 0);
+                text(self, 1);
+                text(self, 2);
+                self.bool_ty
+            }
+            Builtin::JobPush => {
+                text(self, 0);
+                self.unit
+            }
+            Builtin::JobPop => self.option_ty(self.str_ty),
+            Builtin::ScreenClear => self.unit,
+            Builtin::ScreenAt => {
+                self.expect_int_arg(args.first().copied(), span);
+                self.expect_int_arg(args.get(1).copied(), span);
+                text(self, 2);
+                self.unit
+            }
             Builtin::Hex | Builtin::Base64 | Builtin::Sha256 => {
                 if let Some(arg) = args.first().copied() {
                     let ty = self.eval_expr(arg, Some(self.bytes_ty));

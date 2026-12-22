@@ -1,0 +1,62 @@
+note A chat sample. With no arguments it prints `chat` and exits, so the
+note example suite can run it. `jtminus run examples/chat.jtm -- serve 7380`
+note listens on that port. A browser page posts a prompt. When
+note `JTMINUS_MODEL_URL` is set, the reply comes from that hosted model.
+note Otherwise the sample echoes the prompt.
+
+task page() text.
+  yield "<!doctype html><title>JT- chat</title><h1>JT- chat</h1><form method=post action=/ask><input name=prompt><button>Send</button></form>".
+.page
+
+task answer(prompt: text) text.
+  pick model_reply(prompt).
+    case done of text.
+      yield text.
+    case stuck of _.
+      yield prompt.
+  .pick
+.answer
+
+task serve(port: whole).
+  pick http_serve(port).
+    case stuck of problem.
+      show problem.
+    case done of server.
+      show "listening".
+      repeat while yes.
+        pick http_next(server).
+          case stuck of problem.
+            show problem.
+          case done of request.
+            hold path = http_path(request).
+            ask path == "/ask".
+              hold reply = answer(http_body(request)).
+              pick http_reply(request, 200, reply).
+                case stuck of problem.
+                  show problem.
+                case done of _.
+                  show reply.
+              .pick
+            else.
+              pick http_reply(request, 200, page()).
+                case stuck of problem.
+                  show problem.
+                case done of _.
+                  show path.
+              .pick
+            .ask
+        .pick
+      .repeat
+  .pick
+.serve
+
+hold given = args().
+ask len(given) == 0.
+  show "chat".
+else.
+  ask given[0] == "serve".
+    serve(whole(given[1])).
+  else.
+    show answer(given[0]).
+  .ask
+.ask

@@ -16,6 +16,7 @@ use jtminus_resolve::{
 };
 use jtminus_syntax::{parse, render, Diagnostic, Span};
 
+mod apps;
 mod bytecode;
 mod interpret;
 mod stdlib;

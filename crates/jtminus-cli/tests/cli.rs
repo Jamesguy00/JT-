@@ -534,6 +534,130 @@ fn json_round_trip() {
 }
 
 #[test]
+fn apps_example_uses_sqlite_and_config() {
+    let output = jtminus(&["run", example("apps.jtm").to_str().unwrap()], None);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("ready"), "{stdout}");
+    assert!(stdout.contains("closed"), "{stdout}");
+    assert!(stdout.contains("{\"name\":\"jt\"}"), "{stdout}");
+    assert!(stdout.contains("later"), "{stdout}");
+    assert!(stdout.contains("yes"), "{stdout}");
+}
+
+#[test]
+fn chat_server_answers_a_prompt() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jtminus"))
+        .args([
+            "run",
+            example("chat.jtm").to_str().unwrap(),
+            "--",
+            "serve",
+            &port.to_string(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut body = String::new();
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            use std::io::{Read, Write};
+            let request = "POST /ask HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello";
+            stream.write_all(request.as_bytes()).unwrap();
+            stream.read_to_string(&mut body).unwrap();
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(body.contains("hello"), "{body}");
+}
+
+#[test]
+fn http_client_reads_a_local_server() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        use std::io::{Read, Write};
+        let mut buf = [0u8; 512];
+        let _ = stream.read(&mut buf);
+        let body = "pong";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let path = std::env::temp_dir().join("jtminus-http.jtm");
+    fs::write(
+        &path,
+        format!(
+            "pick http_get(\"http://127.0.0.1:{port}/\").\n  case done of text.\n    show text.\n  case stuck of problem.\n    show problem.\n.pick\n"
+        ),
+    )
+    .unwrap();
+    let output = jtminus(&["run", path.to_str().unwrap()], None);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(
+        text(&output.stdout).contains("pong"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+#[test]
+fn model_reply_reads_the_configured_server() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        use std::io::{Read, Write};
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let body = "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let path = std::env::temp_dir().join("jtminus-model.jtm");
+    fs::write(
+        &path,
+        "pick model_reply(\"hello\").\n  case done of text.\n    show text.\n  case stuck of problem.\n    show problem.\n.pick\n",
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jtminus"));
+    let output = command
+        .env("JTMINUS_MODEL_URL", format!("http://127.0.0.1:{port}/v1"))
+        .env("JTMINUS_MODEL_KEY", "test-key")
+        .args(["run", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "hi\n");
+}
+
+#[test]
+fn postgres_open_reports_a_missing_server() {
+    let path = std::env::temp_dir().join("jtminus-pg.jtm");
+    fs::write(
+        &path,
+        "pick pg_open(\"postgres://127.0.0.1:1/none\").\n  case done of _.\n    show \"open\".\n  case stuck of _.\n    show \"stuck\".\n.pick\n",
+    )
+    .unwrap();
+    let output = jtminus(&["run", path.to_str().unwrap()], None);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "stuck\n");
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

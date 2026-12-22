@@ -232,6 +232,21 @@ These names exist before any program runs. They are not values.
 | `bytes(text)`, `utf8(bytes)`, `hex(bytes)`, `unhex(text)`, `base64(bytes)`, `unbase64(text)` | Bytes and their text encodings. |
 | `sha256(bytes)` | The SHA-256 digest as lowercase hex. |
 | `gzip(bytes)`, `gunzip(bytes)` | Gzip compression. A failure is `stuck`. |
+| `to_json(value)` | JSON text for a whole, real, flag, text, none, list, table with text keys, or maybe. |
+| `json_get(text, path)` | `outcome of text, text`. The path is dotted. A list index is a decimal segment. |
+| `tcp_listen(port)`, `tcp_accept(id)`, `tcp_connect(host, port)`, `tcp_send(id, text)`, `tcp_recv(id)`, `tcp_close(id)` | Local TCP. A handle is a `whole`. Failures are `stuck`. |
+| `http_get(url)`, `http_post(url, body)` | `outcome of text, text`. `done` is JSON with `status` and `body`. `https` uses TLS. |
+| `http_serve(port)`, `http_next(id)`, `http_path(id)`, `http_method(id)`, `http_body(id)`, `http_reply(id, status, body)` | A small HTTP server on `127.0.0.1`. |
+| `http_open(url)`, `http_chunk(id)`, `sse_next(id)` | A streaming response. `sse_next` returns the next `data:` event, or empty text at the end. |
+| `tls_connect(host, port)`, `tls_send`, `tls_recv`, `tls_close` | A TLS client that checks the server certificate. |
+| `ws_connect(url)`, `ws_accept(request)`, `ws_send`, `ws_recv`, `ws_close` | WebSocket text frames. |
+| `db_open(path)`, `db_exec(id, sql)`, `db_query(id, sql)`, `db_close(id)` | SQLite. `db_query` returns a JSON list of rows. `db_exec` can run several statements. |
+| `pg_open(url)`, `pg_exec`, `pg_query`, `pg_close` | Postgres without TLS. A missing server is `stuck`. |
+| `model_reply(prompt)`, `model_stream(prompt)` | Calls `JTMINUS_MODEL_URL` with `JTMINUS_MODEL_KEY`. Read a stream with `sse_next`. |
+| `hmac(key, data)`, `random_bytes(n)`, `secret_hash(password, salt)`, `secret_ok(password, salt, hash)` | HMAC-SHA256, random bytes, and a salted password hash. |
+| `config_read(path)` | `outcome of text, text`. `done` is a JSON object of `key=value` lines. |
+| `job_push(text)`, `job_pop()` | An in-memory job list. `job_pop` is `miss` when the list is empty. |
+| `screen_clear()`, `screen_at(row, col, text)` | Terminal drawing with ANSI escapes. |
 
 A relative path is resolved from the file that is running. In the REPL it is resolved from the current directory. An absolute path is used as written.
 

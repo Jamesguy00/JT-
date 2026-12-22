@@ -720,6 +720,7 @@ pub fn call(
                 Err(error) => err(&error.to_string()),
             })
         }
+        which if crate::apps::handles(which) => crate::apps::call(which, values, host, span),
         _ => Err(fail(span, "this builtin is handled by the virtual machine")),
     }
 }
@@ -1111,7 +1112,7 @@ fn csv_cell(text: &str) -> String {
     }
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -1216,7 +1217,7 @@ fn base64_digit(byte: u8) -> Option<u8> {
     }
 }
 
-fn sha256(bytes: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut state: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
@@ -1472,14 +1473,24 @@ fn atom_matches(atom: &Atom, ch: char) -> bool {
     }
 }
 
-fn text_at(values: &[Value], index: usize, span: Span, name: &str) -> Result<String, RuntimeError> {
+pub(crate) fn text_at(
+    values: &[Value],
+    index: usize,
+    span: Span,
+    name: &str,
+) -> Result<String, RuntimeError> {
     match values.get(index) {
         Some(Value::Str(text)) => Ok(text.clone()),
         _ => Err(fail(span, format!("{name} needs text"))),
     }
 }
 
-fn int_at(values: &[Value], index: usize, span: Span, name: &str) -> Result<i64, RuntimeError> {
+pub(crate) fn int_at(
+    values: &[Value],
+    index: usize,
+    span: Span,
+    name: &str,
+) -> Result<i64, RuntimeError> {
     match values.get(index) {
         Some(Value::Int(value)) => Ok(*value),
         _ => Err(fail(span, format!("{name} needs a whole number"))),
@@ -1576,7 +1587,7 @@ fn none() -> Value {
     }
 }
 
-fn ok(value: Value) -> Value {
+pub(crate) fn ok(value: Value) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Ok".to_string(),
@@ -1584,7 +1595,7 @@ fn ok(value: Value) -> Value {
     }
 }
 
-fn err(message: &str) -> Value {
+pub(crate) fn err(message: &str) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Err".to_string(),
@@ -1592,7 +1603,7 @@ fn err(message: &str) -> Value {
     }
 }
 
-fn fail(span: Span, detail: impl Into<String>) -> RuntimeError {
+pub(crate) fn fail(span: Span, detail: impl Into<String>) -> RuntimeError {
     RuntimeError {
         span,
         kind: RuntimeErrorKind::TypeError(detail.into()),

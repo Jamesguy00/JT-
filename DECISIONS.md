@@ -50,4 +50,8 @@ A project is a directory with `jt.pkg`. Packages are local paths, not a registry
 
 Error codes are stable catalog ids. `jtminus explain` prints one. Beginner mode is the environment variable `JTMINUS_BEGINNER`, so ordinary output stays short. A syntax check also tries each `hold`, `redo`, `show`, and `yield` line on its own, so one file can show several of those mistakes.
 
+## Apps
+
+JSON is text. `to_json` writes a value and `json_get` reads a dotted path. Network handles are whole numbers in a process table, because both engines rebuild the host on every call. HTTP servers listen on `127.0.0.1`. TLS checks the server certificate against the public roots. The hosted model is whatever `JTMINUS_MODEL_URL` names; the key stays in `JTMINUS_MODEL_KEY` and is not written into a program. SQLite is the local database. Postgres is the server database, without TLS in this stage. A migration is a SQL script passed to `db_exec`. The graphical interface for 1.0 is a page served by the HTTP helpers. A native widget toolkit is not part of 1.0. The Wasm build keeps the same names and returns `stuck` for sockets and databases.
+
 Programs run on the bytecode VM. The tree walk stays as the reference. A JIT and native code are not part of this stage: the language is still changing, and both engines must keep the same results and the same 64-frame limit. Values stay copied. `docs/PERFORMANCE.md` records the comparison. The Wasm build is `wasm32-wasip1`.
