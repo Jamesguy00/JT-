@@ -362,10 +362,29 @@ fn bench_command(extra: Option<String>) -> ExitCode {
         usage();
         return ExitCode::from(2);
     }
+    // The tree walk uses the native stack. Windows debug builds overflow the
+    // default stack on recursive Fibonacci, so the benchmark gets a larger one.
+    let worker = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(bench_body);
+    match worker.and_then(|thread| {
+        thread
+            .join()
+            .map_err(|_| std::io::Error::other("bench thread"))
+    }) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: could not run the benchmark: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn bench_body() -> ExitCode {
     let cases = [
         (
             "fib",
-            "task fib (n).\n  ask n <= 1.\n    n\n  else.\n    fib(n - 1) + fib(n - 2)\n  .ask\n.fib\nshow fib(16).\n",
+            "task fib (n).\n  ask n <= 1.\n    n\n  else.\n    fib(n - 1) + fib(n - 2)\n  .ask\n.fib\nshow fib(24).\n",
         ),
         (
             "loop",
