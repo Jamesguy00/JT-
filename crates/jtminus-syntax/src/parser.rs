@@ -829,6 +829,9 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::Text) {
             return Ok(TypeExpr::Named("str".to_string()));
         }
+        if self.eat(&TokenKind::Bytes) {
+            return Ok(TypeExpr::Named("bytes".to_string()));
+        }
         if self.eat(&TokenKind::NoneTy) {
             return Ok(TypeExpr::Named("unit".to_string()));
         }
@@ -861,6 +864,13 @@ impl<'a> Parser<'a> {
             return Ok(TypeExpr::App {
                 name: "Pair".to_string(),
                 args: vec![left, right],
+            });
+        }
+        if self.eat(&TokenKind::Set) {
+            self.expect(&TokenKind::Of, "expected `of`")?;
+            return Ok(TypeExpr::App {
+                name: "Set".to_string(),
+                args: vec![self.parse_ty(false)?],
             });
         }
         if self.eat(&TokenKind::Outcome) {
@@ -926,6 +936,8 @@ impl<'a> Parser<'a> {
                 | TokenKind::Maybe
                 | TokenKind::Outcome
                 | TokenKind::Pair
+                | TokenKind::Set
+                | TokenKind::Bytes
                 | TokenKind::Task
                 | TokenKind::LParen
                 | TokenKind::Ident(_)
@@ -1036,7 +1048,9 @@ impl<'a> Parser<'a> {
             | TokenKind::Text
             | TokenKind::List
             | TokenKind::Table
-            | TokenKind::Pair => self.parse_soft_name(&token),
+            | TokenKind::Pair
+            | TokenKind::Set
+            | TokenKind::Bytes => self.parse_soft_name(&token),
             TokenKind::Skip => self.parse_named("skip", token.span),
             TokenKind::Leave => self.parse_named("leave", token.span),
             TokenKind::Ask => self.parse_ask(),
@@ -1088,7 +1102,7 @@ impl<'a> Parser<'a> {
             && self.looking_at(1, &TokenKind::LParen);
         let list = matches!(
             token.kind,
-            TokenKind::List | TokenKind::Table | TokenKind::Pair
+            TokenKind::List | TokenKind::Table | TokenKind::Pair | TokenKind::Set
         ) && self.looking_at(1, &TokenKind::LBracket);
         if call {
             return self.parse_converter(&name, token.span);
@@ -1098,6 +1112,9 @@ impl<'a> Parser<'a> {
         }
         if list && matches!(token.kind, TokenKind::Pair) {
             return self.parse_pair(token.span);
+        }
+        if list && matches!(token.kind, TokenKind::Set) {
+            return self.parse_set(token.span);
         }
         if list {
             return self.parse_table(token.span);
@@ -1133,6 +1150,28 @@ impl<'a> Parser<'a> {
         }
         let end = self.expect(&TokenKind::RBracket, "expected `]`")?.span;
         Ok(self.ast.push_expr(ExprKind::Array(elems), start.cover(end)))
+    }
+
+    fn parse_set(&mut self, start: Span) -> Result<ExprId, SyntaxError> {
+        self.bump();
+        self.expect(&TokenKind::LBracket, "expected `[`")?;
+        let mut elems = Vec::new();
+        if !self.at(&TokenKind::RBracket) {
+            loop {
+                elems.push(self.parse_expr(0)?);
+                if self.eat(&TokenKind::Comma) {
+                    if self.at(&TokenKind::RBracket) {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RBracket, "expected `]`")?.span;
+        Ok(self
+            .ast
+            .push_expr(ExprKind::SetLit(elems), start.cover(end)))
     }
 
     fn parse_pair(&mut self, start: Span) -> Result<ExprId, SyntaxError> {
@@ -1762,6 +1801,8 @@ fn name_word(kind: &TokenKind) -> Option<&str> {
         TokenKind::Fail => Some("fail"),
         TokenKind::Error => Some("error"),
         TokenKind::Pair => Some("pair"),
+        TokenKind::Set => Some("set"),
+        TokenKind::Bytes => Some("bytes"),
         TokenKind::Show => Some("show"),
         _ => None,
     }

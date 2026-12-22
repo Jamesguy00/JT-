@@ -11,7 +11,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use jtminus_eval::{Output, Session, Value};
+use jtminus_eval::{EvalError, Output, RuntimeErrorKind, Session, Value};
 use jtminus_syntax::{format_source, render, Diagnostic};
 
 mod lsp;
@@ -20,9 +20,9 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         None => repl(),
-        Some("run") => file_command(args.next(), args.next(), true),
+        Some("run") => run_command(args.next(), args.collect()),
         Some("check") => file_command(args.next(), args.next(), false),
-        Some("test") => test_command(args.next(), args.next()),
+        Some("test") => test_command(args.next(), args.collect()),
         Some("fmt") => fmt_command(args.next(), args.next()),
         Some("lsp") => lsp_command(args.next()),
         Some("--version") | Some("-V") | Some("version") => version_command(),
@@ -117,16 +117,16 @@ fn file_command(path: Option<String>, extra: Option<String>, execute: bool) -> E
         return ExitCode::from(2);
     }
     if execute {
-        run_file(&path)
+        run_file(&path, Vec::new())
     } else {
         check_file(&path)
     }
 }
 
 fn usage() {
-    eprintln!("usage: jtminus run <file.jtm>");
+    eprintln!("usage: jtminus run <file.jtm> [--] [args...]");
     eprintln!("       jtminus check <file.jtm>");
-    eprintln!("       jtminus test <file.jtm>");
+    eprintln!("       jtminus test <file.jtm> [filter]");
     eprintln!("       jtminus fmt <file.jtm>");
     eprintln!("       jtminus lsp");
     eprintln!("       jtminus --version");
@@ -142,15 +142,32 @@ fn lsp_command(extra: Option<String>) -> ExitCode {
     lsp::serve()
 }
 
-fn test_command(path: Option<String>, extra: Option<String>) -> ExitCode {
+fn run_command(path: Option<String>, rest: Vec<String>) -> ExitCode {
     let Some(path) = path else {
         usage();
         return ExitCode::from(2);
     };
-    if extra.is_some() {
+    let args = if rest.first().map(String::as_str) == Some("--") {
+        rest.into_iter().skip(1).collect()
+    } else {
+        rest
+    };
+    run_file(&path, args)
+}
+
+fn test_command(path: Option<String>, rest: Vec<String>) -> ExitCode {
+    let Some(path) = path else {
         usage();
         return ExitCode::from(2);
-    }
+    };
+    let filter = match rest.as_slice() {
+        [] => None,
+        [filter] if filter != "--" => Some(filter.as_str()),
+        _ => {
+            usage();
+            return ExitCode::from(2);
+        }
+    };
     let source = match fs::read_to_string(&path) {
         Ok(source) => source,
         Err(error) => {
@@ -159,7 +176,7 @@ fn test_command(path: Option<String>, extra: Option<String>) -> ExitCode {
         }
     };
     let mut session = Session::with_output(Output::Inherit);
-    match session.run_tests(Path::new(&path)) {
+    match session.run_tests_filtered(Path::new(&path), filter) {
         Err(error) => {
             eprint!("{}", error.render(&path, &source));
             ExitCode::from(1)
@@ -170,7 +187,13 @@ fn test_command(path: Option<String>, extra: Option<String>) -> ExitCode {
         }
         Ok(outcomes) => {
             let mut failed = 0usize;
+            let mut skipped = 0usize;
             for outcome in &outcomes {
+                if outcome.skipped {
+                    skipped += 1;
+                    println!("skip {}", outcome.name);
+                    continue;
+                }
                 match &outcome.failure {
                     None => println!("ok {}", outcome.name),
                     Some(error) => {
@@ -180,8 +203,12 @@ fn test_command(path: Option<String>, extra: Option<String>) -> ExitCode {
                     }
                 }
             }
-            let passed = outcomes.len() - failed;
-            println!("{passed} passed, {failed} failed");
+            let passed = outcomes.len() - failed - skipped;
+            if skipped == 0 {
+                println!("{passed} passed, {failed} failed");
+            } else {
+                println!("{passed} passed, {failed} failed, {skipped} skipped");
+            }
             if failed == 0 {
                 ExitCode::SUCCESS
             } else {
@@ -249,7 +276,7 @@ fn check_file(path: &str) -> ExitCode {
     }
 }
 
-fn run_file(path: &str) -> ExitCode {
+fn run_file(path: &str, args: Vec<String>) -> ExitCode {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) => {
@@ -258,9 +285,16 @@ fn run_file(path: &str) -> ExitCode {
         }
     };
     let mut session = Session::with_output(Output::Inherit);
+    session.set_args(args);
     match session.eval_file(std::path::Path::new(path)) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
+            if let EvalError::Runtime(runtime) = &error {
+                if let RuntimeErrorKind::Halt(code) = runtime.kind {
+                    let code = u8::try_from(code).unwrap_or(1);
+                    return ExitCode::from(code);
+                }
+            }
             eprint!("{}", error.render(path, &source));
             ExitCode::from(1)
         }

@@ -47,6 +47,42 @@ fn runs_arithmetic_and_fibonacci() {
 }
 
 #[test]
+fn runs_the_standard_library_and_the_tool() {
+    let library = jtminus(&["run", example("library.jtm").to_str().unwrap()], None);
+    assert!(library.status.success(), "{}", text(&library.stderr));
+    assert_eq!(
+        text(&library.stdout),
+        "one bird\nlist[1, 2, 3]\nlist[1, 2, 3]\n6\n1970-01-01T00:00:00.000Z\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\naGk=\nyes\na,b\n"
+    );
+
+    let tool = jtminus(&["run", example("tool.jtm").to_str().unwrap()], None);
+    assert!(tool.status.success(), "{}", text(&tool.stderr));
+    assert_eq!(text(&tool.stdout), "tool\n");
+    assert!(text(&tool.stderr).contains("info: walking files"));
+
+    let echoed = jtminus(
+        &[
+            "run",
+            example("tool.jtm").to_str().unwrap(),
+            "--",
+            "echo",
+            "hi",
+        ],
+        Some("there\n"),
+    );
+    assert!(echoed.status.success(), "{}", text(&echoed.stderr));
+    assert_eq!(text(&echoed.stdout), "echo hi\nthere\n");
+
+    let suite = jtminus(&["test", example("tool.jtm").to_str().unwrap()], None);
+    assert!(suite.status.success(), "{}", text(&suite.stderr));
+    let stdout = text(&suite.stdout);
+    assert!(stdout.contains("ok test_replace_and_sort"), "{stdout}");
+    assert!(stdout.contains("ok test_count_dir"), "{stdout}");
+    assert!(stdout.contains("skip test_skip_stdin"), "{stdout}");
+    assert!(stdout.contains("3 passed, 0 failed, 1 skipped"), "{stdout}");
+}
+
+#[test]
 fn runs_words() {
     let words = jtminus(&["run", example("words.jtm").to_str().unwrap()], None);
     assert!(words.status.success(), "{}", text(&words.stderr));

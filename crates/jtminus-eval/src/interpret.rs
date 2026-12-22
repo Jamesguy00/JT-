@@ -54,6 +54,8 @@ impl Backend for TreeWalk {
             globals: &mut session.globals,
             output: &mut session.output,
             base: &session.base_dir,
+            args: &session.args,
+            rng: &mut session.rng,
             frames: Vec::new(),
         };
         match vm.run(&chunk.body, chunk.tail) {
@@ -91,6 +93,8 @@ impl TreeWalk {
             globals: &mut env.globals,
             output: &mut env.output,
             base: &env.base_dir,
+            args: &env.args,
+            rng: &mut env.rng,
             frames: Vec::new(),
         };
         match vm.call(index, Vec::new(), span) {
@@ -138,6 +142,8 @@ struct Vm<'a> {
     globals: &'a mut Vec<Value>,
     output: &'a mut Output,
     base: &'a Path,
+    args: &'a [String],
+    rng: &'a mut u64,
     frames: Vec<Vec<Value>>,
 }
 
@@ -259,6 +265,14 @@ impl Vm<'_> {
             Value::Map(pairs) => {
                 for (key, _) in pairs {
                     self.set_place(place, key);
+                    if self.loop_body(which, body)? {
+                        break;
+                    }
+                }
+            }
+            Value::Set(items) => {
+                for item in items {
+                    self.set_place(place, item);
                     if self.loop_body(which, body)? {
                         break;
                     }
@@ -403,6 +417,13 @@ impl Vm<'_> {
                 let left = self.eval(which, left)?;
                 let right = self.eval(which, right)?;
                 Ok(Value::Pair(Box::new(left), Box::new(right)))
+            }
+            ExprKind::SetLit(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(which, item)?);
+                }
+                Ok(crate::stdlib::build_set(values))
             }
             ExprKind::PairField { target, second } => {
                 let value = self.eval(which, target)?;
@@ -877,6 +898,8 @@ impl Vm<'_> {
                 let len = match value {
                     Value::Array(items) => items.len() as i64,
                     Value::Str(text) => text.chars().count() as i64,
+                    Value::Set(items) => items.len() as i64,
+                    Value::Bytes(bytes) => bytes.len() as i64,
                     other => {
                         return Err(type_error(
                             span,
@@ -940,6 +963,63 @@ impl Vm<'_> {
             Builtin::Insert => self.insert_map(values.first(), values.get(1), values.get(2), span),
             Builtin::Get => self.get_map(values.first(), values.get(1), span),
             Builtin::Keys => self.keys_map(values.first(), span),
+            Builtin::SortBy => self.sort_by(values, span),
+            which if crate::stdlib::handles(which) => {
+                let mut host = crate::stdlib::Host {
+                    base: self.base,
+                    args: self.args,
+                    rng: self.rng,
+                };
+                crate::stdlib::call(which, values, &mut host, span).map_err(Into::into)
+            }
+            other => Err(type_error(span, format!("unhandled builtin {other:?}")).into()),
+        }
+    }
+
+    fn sort_by(&mut self, values: Vec<Value>, span: Span) -> Result<Value, Early> {
+        let Some(Value::Array(mut items)) = values.first().cloned() else {
+            return Err(type_error(span, "sort_by needs a list").into());
+        };
+        let Some(compare) = values.get(1).cloned() else {
+            return Err(type_error(span, "sort_by needs a task").into());
+        };
+        for i in 1..items.len() {
+            let mut j = i;
+            while j > 0 {
+                let order = self.call_value(
+                    compare.clone(),
+                    vec![items[j].clone(), items[j - 1].clone()],
+                    span,
+                )?;
+                match order {
+                    Value::Int(order) if order < 0 => {
+                        items.swap(j, j - 1);
+                        j -= 1;
+                    }
+                    Value::Int(_) => break,
+                    other => {
+                        return Err(type_error(
+                            span,
+                            format!("sort_by needs a whole result, found {}", other.type_name()),
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn call_value(&mut self, callee: Value, args: Vec<Value>, span: Span) -> Result<Value, Early> {
+        match callee {
+            Value::Closure(index) => self.call_closure(index as usize, args, span),
+            Value::Function(index) => self.call(index as usize, args, span),
+            Value::BoundMethod {
+                struct_index,
+                method,
+                receiver,
+            } => self.call_bound(struct_index, method, *receiver, args, span),
+            other => Err(type_error(span, format!("cannot call {}", other.type_name())).into()),
         }
     }
 

@@ -6,5 +6,6 @@ publish.workspace = true
 description = "Tree-walk interpreter for JT-"
 
 [dependencies]
+flate2 = "1.1.11"
 jtminus-resolve = { path = "../jtminus-resolve" }
 jtminus-syntax = { path = "../jtminus-syntax" }

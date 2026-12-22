@@ -34,6 +34,10 @@ On 17 December 2026 James chose **Seal**, the recommended direction in `docs/SYN
 
 On 17 December 2026 the core language took the Seal proposal. Shared behaviour is a `promise` of task signatures and a `fulfill` that supplies those tasks for one form. A constraint is `T: Show`, or `T: Show + Next` when a type parameter needs several. The compiler does not monomorphize: one task body serves every instantiation, and a promise call is dispatched from the value's form name. Iteration is the promise `Next`, whose `next` task returns `maybe of pair of T, Self`, so a copied cursor can hand back the next one. `pair of A, B` and `pair[a, b]` are the two-value product, read with `'s first` and `'s second`. A custom failure is `error Name.`, which is a choice, and `fail expr.` returns `stuck of expr`. `fail` does not require the failure type to be an `error`, because file tasks already return `outcome of text, text`.
 
+## Standard library
+
+Library names are English verbs, the same style as `split`, `join`, and `read`. Seal stays in the keywords and the sentences. A user binding may hide a built-in name. `bytes` and `set of T` are types. A set literal is `set[a, b]`. Lists stand in for stacks, queues, deques, and heaps: `push` and `pop` are the stack, `enqueue` and `dequeue` are the queue, and `heap_push` and `heap_pop` keep a binary heap in a list. Time zones are UTC and fixed offsets such as `+07:00`, not a full zone database. Patterns are a documented subset: literals, `.`, `*`, `+`, `?`, anchors, classes, `\d`, `\w`, and `\s`. `capture` returns the whole match. `read_chunk` reads a slice of a file. Logging writes to standard error so `show` stays on standard output. `jtminus run file.jtm -- args` passes those arguments to `args()`. `halt(code)` sets the process status.
+
 ## Editor
 
 `jtminus lsp` completes names that are visible at the cursor, jumps to a definition in the same file, and highlights keywords, comments, strings, numbers, and calls. A name brought in from another file can be completed. Its definition is not in this buffer, so go to definition has no location for it.

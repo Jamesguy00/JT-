@@ -40,6 +40,8 @@ impl Backend for Bytecode {
             &mut session.globals,
             &mut session.output,
             &session.base_dir,
+            &session.args,
+            &mut session.rng,
         );
         machine.run(&code, Source::Top)
     }
@@ -69,6 +71,8 @@ impl Bytecode {
             &mut env.globals,
             &mut env.output,
             &env.base_dir,
+            &env.args,
+            &mut env.rng,
         );
         machine.call_function(index, Vec::new(), span)
     }
@@ -185,6 +189,9 @@ enum Op {
         count: u32,
     },
     MakePair,
+    MakeSet {
+        count: u32,
+    },
     PairField {
         second: bool,
         span: Span,
@@ -630,6 +637,13 @@ impl<'a> Compiler<'a> {
                 self.expr(right);
                 self.emit(Op::MakePair);
             }
+            ExprKind::SetLit(items) => {
+                let count = items.len() as u32;
+                for item in items {
+                    self.expr(item);
+                }
+                self.emit(Op::MakeSet { count });
+            }
             ExprKind::PairField { target, second } => {
                 self.expr(target);
                 self.emit(Op::PairField { second, span });
@@ -742,6 +756,8 @@ struct Machine<'a> {
     globals: &'a mut Vec<Value>,
     output: &'a mut Output,
     base: &'a Path,
+    args: &'a [String],
+    rng: &'a mut u64,
     frames: Vec<Vec<Value>>,
     stack: Vec<Value>,
     subjects: Vec<Value>,
@@ -776,6 +792,8 @@ impl<'a> Machine<'a> {
         globals: &'a mut Vec<Value>,
         output: &'a mut Output,
         base: &'a Path,
+        args: &'a [String],
+        rng: &'a mut u64,
     ) -> Self {
         Self {
             functions,
@@ -787,6 +805,8 @@ impl<'a> Machine<'a> {
             globals,
             output,
             base,
+            args,
+            rng,
             frames: Vec::new(),
             stack: Vec::new(),
             subjects: Vec::new(),
@@ -1082,6 +1102,14 @@ impl<'a> Machine<'a> {
                     let right = self.pop();
                     let left = self.pop();
                     self.push(Value::Pair(Box::new(left), Box::new(right)));
+                }
+                Op::MakeSet { count } => {
+                    let mut items = Vec::with_capacity(count as usize);
+                    for _ in 0..count {
+                        items.push(self.pop());
+                    }
+                    items.reverse();
+                    self.push(crate::stdlib::build_set(items));
                 }
                 Op::PairField { second, span } => {
                     let value = self.pop();
@@ -1608,6 +1636,8 @@ impl<'a> Machine<'a> {
                 let len = match value {
                     Value::Array(items) => items.len() as i64,
                     Value::Str(text) => text.chars().count() as i64,
+                    Value::Set(items) => items.len() as i64,
+                    Value::Bytes(bytes) => bytes.len() as i64,
                     other => {
                         return Err(type_error(
                             span,
@@ -1671,7 +1701,85 @@ impl<'a> Machine<'a> {
             Builtin::Insert => insert_map(values.first(), values.get(1), values.get(2), span),
             Builtin::Get => get_map(values.first(), values.get(1), span),
             Builtin::Keys => keys_map(values.first(), span),
+            Builtin::SortBy => self.sort_by(values, span),
+            which if crate::stdlib::handles(which) => {
+                let mut host = crate::stdlib::Host {
+                    base: self.base,
+                    args: self.args,
+                    rng: self.rng,
+                };
+                crate::stdlib::call(which, values, &mut host, span)
+            }
+            other => Err(type_error(span, format!("unhandled builtin {other:?}"))),
         }
+    }
+
+    fn sort_by(&mut self, values: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+        let Some(Value::Array(mut items)) = values.first().cloned() else {
+            return Err(type_error(span, "sort_by needs a list"));
+        };
+        let Some(compare) = values.get(1).cloned() else {
+            return Err(type_error(span, "sort_by needs a task"));
+        };
+        for i in 1..items.len() {
+            let mut j = i;
+            while j > 0 {
+                let order = self.call_value(
+                    compare.clone(),
+                    vec![items[j].clone(), items[j - 1].clone()],
+                    span,
+                )?;
+                match order {
+                    Value::Int(order) if order < 0 => {
+                        items.swap(j, j - 1);
+                        j -= 1;
+                    }
+                    Value::Int(_) => break,
+                    other => {
+                        return Err(type_error(
+                            span,
+                            format!("sort_by needs a whole result, found {}", other.type_name()),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn call_value(
+        &mut self,
+        callee: Value,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let saved = self.nest;
+        self.nest = self.calls.len();
+        match callee {
+            Value::Closure(index) => self.push_closure(index as usize, args, span)?,
+            Value::Function(index) => self.push_func(index as usize, args, span)?,
+            Value::BoundMethod {
+                struct_index,
+                method,
+                receiver,
+            } => self.push_method(
+                struct_index as usize,
+                method as usize,
+                *receiver,
+                args,
+                span,
+            )?,
+            other => {
+                self.nest = saved;
+                return Err(type_error(
+                    span,
+                    format!("cannot call {}", other.type_name()),
+                ));
+            }
+        }
+        let value = self.drive()?;
+        self.nest = saved;
+        Ok(value)
     }
 }
 
@@ -1741,6 +1849,7 @@ fn open_plain(value: Value, span: Span) -> Result<Iter, RuntimeError> {
             keys: pairs.into_iter().map(|(key, _)| key).collect(),
             at: 0,
         }),
+        Value::Set(items) => Ok(Iter::Keys { keys: items, at: 0 }),
         other => Err(type_error(
             span,
             format!("cannot iterate over {}", other.type_name()),

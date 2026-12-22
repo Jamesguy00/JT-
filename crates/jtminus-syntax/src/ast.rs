@@ -226,6 +226,8 @@ pub enum ExprKind {
     Pair(ExprId, ExprId),
     /// `map{ key: value, ... }` in source order. An empty literal needs a type.
     MapLit(Vec<(ExprId, ExprId)>),
+    /// `set[a, b]`. An empty literal needs a type.
+    SetLit(Vec<ExprId>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

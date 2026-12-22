@@ -85,6 +85,8 @@ enum Node {
     Result(u32, u32),
     Map(u32, u32),
     Pair(u32, u32),
+    Bytes,
+    Set(u32),
     /// A generic function. `generics` are rigid nodes substituted at each call.
     Scheme {
         generics: Vec<u32>,
@@ -147,6 +149,7 @@ struct Cx<'a> {
     float: u32,
     bool_ty: u32,
     str_ty: u32,
+    bytes_ty: u32,
     unit: u32,
     range: u32,
     error: u32,
@@ -175,6 +178,7 @@ impl<'a> Cx<'a> {
             float: 0,
             bool_ty: 0,
             str_ty: 0,
+            bytes_ty: 0,
             unit: 0,
             range: 0,
             error: 0,
@@ -183,6 +187,7 @@ impl<'a> Cx<'a> {
         cx.float = cx.primitive(Node::Float);
         cx.bool_ty = cx.primitive(Node::Bool);
         cx.str_ty = cx.primitive(Node::Str);
+        cx.bytes_ty = cx.primitive(Node::Bytes);
         cx.unit = cx.primitive(Node::Unit);
         cx.range = cx.primitive(Node::Range);
         cx.error = cx.primitive(Node::Error);
@@ -243,6 +248,10 @@ impl<'a> Cx<'a> {
 
     fn pair_ty(&mut self, left: u32, right: u32) -> u32 {
         self.primitive(Node::Pair(left, right))
+    }
+
+    fn set_ty(&mut self, elem: u32) -> u32 {
+        self.primitive(Node::Set(elem))
     }
 
     fn rigid(&mut self, index: u32, name: &str) -> u32 {
@@ -425,6 +434,17 @@ impl<'a> Cx<'a> {
                 }
                 ok
             }
+            (Node::Set(x), Node::Set(y)) => {
+                let ok = self.unify(x, y, span);
+                if ok {
+                    let a = self.find(a);
+                    let b = self.find(b);
+                    if a != b {
+                        self.link(a, b);
+                    }
+                }
+                ok
+            }
             (Node::Pair(l1, r1), Node::Pair(l2, r2)) => {
                 let ok = self.unify(l1, l2, span) && self.unify(r1, r2, span);
                 if ok {
@@ -550,6 +570,7 @@ impl<'a> Cx<'a> {
             Node::Float => "real".to_string(),
             Node::Bool => "flag".to_string(),
             Node::Str => "text".to_string(),
+            Node::Bytes => "bytes".to_string(),
             Node::Unit => "none".to_string(),
             Node::Range => "range".to_string(),
             Node::Error => "error".to_string(),
@@ -622,6 +643,7 @@ impl<'a> Cx<'a> {
                 self.render_depth(left, depth - 1),
                 self.render_depth(right, depth - 1)
             ),
+            Node::Set(elem) => format!("set of {}", self.render_depth(elem, depth - 1)),
         }
     }
 
@@ -799,6 +821,7 @@ impl<'a> Cx<'a> {
                     "float" => self.float,
                     "bool" => self.bool_ty,
                     "str" => self.str_ty,
+                    "bytes" => self.bytes_ty,
                     "unit" => self.unit,
                     "Map" => {
                         self.error(span, "`Map` requires type arguments");
@@ -862,6 +885,14 @@ impl<'a> Cx<'a> {
                     let key = self.lower_type(key, span);
                     let value = self.lower_type(value, span);
                     self.map_ty(key, value)
+                }
+                ("Set", [inner]) => {
+                    let inner = self.lower_type(inner, span);
+                    self.set_ty(inner)
+                }
+                ("Set", _) => {
+                    self.error(span, "`set` expects 1 type argument");
+                    self.error
                 }
                 _ => {
                     if let Some(applied) = self.apply_named(name, args, span) {
@@ -1196,6 +1227,7 @@ impl<'a> Cx<'a> {
             ExprKind::MapLit(pairs) => self.map_lit(&pairs, span, expected),
             ExprKind::Pair(left, right) => self.pair_expr(left, right, span, expected),
             ExprKind::PairField { target, second } => self.pair_field(target, second, span),
+            ExprKind::SetLit(items) => self.set_lit(&items, span, expected),
             ExprKind::PromiseCall {
                 receiver,
                 method,
@@ -1313,6 +1345,29 @@ impl<'a> Cx<'a> {
         let key = self.find(key);
         let value = self.find(value);
         self.map_ty(key, value)
+    }
+
+    fn set_lit(&mut self, items: &[ExprId], span: Span, expected: Option<u32>) -> u32 {
+        let hinted = expected.and_then(|ty| match self.node(ty) {
+            Node::Set(elem) => Some(elem),
+            _ => None,
+        });
+        let elem = if let Some(elem) = hinted {
+            elem
+        } else if items.is_empty() {
+            self.error(
+                span,
+                "type error: an empty set needs a type, such as `set of text`",
+            );
+            return self.error;
+        } else {
+            self.fresh()
+        };
+        for item in items {
+            self.eval_expr(*item, Some(elem));
+        }
+        let elem = self.find(elem);
+        self.set_ty(elem)
     }
 
     fn function_ty(&mut self, index: u32) -> u32 {
@@ -1773,6 +1828,7 @@ impl<'a> Cx<'a> {
             Node::Str => self.str_ty,
             Node::Range => self.int,
             Node::Map(key, _) => key,
+            Node::Set(elem) => elem,
             Node::Struct(index) | Node::StructApp { index, .. } => {
                 self.next_element(index, span).unwrap_or_else(|| {
                     let name = self.render(iter);
@@ -2254,7 +2310,7 @@ impl<'a> Cx<'a> {
                 };
                 let ty = self.eval_expr(arg, None);
                 match self.node(ty) {
-                    Node::Array(_) | Node::Str | Node::Error => {}
+                    Node::Array(_) | Node::Str | Node::Set(_) | Node::Bytes | Node::Error => {}
                     Node::Unbound => {
                         let elem = self.fresh();
                         let array = self.array_ty(elem);
@@ -2369,6 +2425,512 @@ impl<'a> Cx<'a> {
             Builtin::Insert => self.insert_type(args, span),
             Builtin::Get => self.get_type(args, span),
             Builtin::Keys => self.keys_type(args, span),
+            other => self.stdlib_type(other, args, span),
+        }
+    }
+
+    fn stdlib_type(&mut self, which: Builtin, args: &[ExprId], span: Span) -> u32 {
+        let text = |cx: &mut Self, index: usize| {
+            cx.expect_str_arg(args.get(index).copied(), span);
+        };
+        match which {
+            Builtin::Replace => {
+                text(self, 0);
+                text(self, 1);
+                text(self, 2);
+                self.str_ty
+            }
+            Builtin::Starts | Builtin::Ends | Builtin::Matches => {
+                text(self, 0);
+                text(self, 1);
+                self.bool_ty
+            }
+            Builtin::Find | Builtin::Capture => {
+                text(self, 0);
+                text(self, 1);
+                self.option_ty(if which == Builtin::Find {
+                    self.int
+                } else {
+                    self.str_ty
+                })
+            }
+            Builtin::Repeat | Builtin::Pad | Builtin::PadLeft => {
+                text(self, 0);
+                self.expect_int_arg(args.get(1).copied(), span);
+                self.str_ty
+            }
+            Builtin::Lower | Builtin::Upper | Builtin::Trim => {
+                text(self, 0);
+                self.str_ty
+            }
+            Builtin::Pop | Builtin::Dequeue | Builtin::PopFront | Builtin::HeapPop => {
+                self.list_pop_type(args, span)
+            }
+            Builtin::ListInsert => self.list_insert_type(args, span),
+            Builtin::Remove => {
+                let elem = self.expect_list_arg(args.first().copied(), span);
+                self.expect_int_arg(args.get(1).copied(), span);
+                self.array_ty(elem)
+            }
+            Builtin::Reverse | Builtin::Sort | Builtin::Unique => {
+                let elem = self.expect_list_arg(args.first().copied(), span);
+                self.array_ty(elem)
+            }
+            Builtin::SortBy => self.sort_by_type(args, span),
+            Builtin::IndexOf => {
+                let elem = self.expect_list_arg(args.first().copied(), span);
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, Some(elem));
+                    self.unify(ty, elem, span);
+                }
+                self.option_ty(self.int)
+            }
+            Builtin::Has => self.has_type(args, span),
+            Builtin::Flatten => self.flatten_type(args, span),
+            Builtin::Enqueue | Builtin::PushFront | Builtin::HeapPush => {
+                self.list_push_type(args, span)
+            }
+            Builtin::Drop => {
+                let Some((key, value)) = args
+                    .first()
+                    .copied()
+                    .and_then(|arg| self.expect_map(arg, span))
+                else {
+                    return self.error;
+                };
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, Some(key));
+                    self.unify(ty, key, span);
+                }
+                self.map_ty(key, value)
+            }
+            Builtin::HasKey => {
+                let Some((key, _)) = args
+                    .first()
+                    .copied()
+                    .and_then(|arg| self.expect_map(arg, span))
+                else {
+                    return self.error;
+                };
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, Some(key));
+                    self.unify(ty, key, span);
+                }
+                self.bool_ty
+            }
+            Builtin::Values => {
+                let Some((_, value)) = args
+                    .first()
+                    .copied()
+                    .and_then(|arg| self.expect_map(arg, span))
+                else {
+                    return self.error;
+                };
+                self.array_ty(value)
+            }
+            Builtin::Entries => {
+                let Some((key, value)) = args
+                    .first()
+                    .copied()
+                    .and_then(|arg| self.expect_map(arg, span))
+                else {
+                    return self.error;
+                };
+                let pair = self.pair_ty(key, value);
+                self.array_ty(pair)
+            }
+            Builtin::Merge => {
+                let Some((key, value)) = args
+                    .first()
+                    .copied()
+                    .and_then(|arg| self.expect_map(arg, span))
+                else {
+                    return self.error;
+                };
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, None);
+                    let expected = self.map_ty(key, value);
+                    self.unify(ty, expected, span);
+                }
+                self.map_ty(key, value)
+            }
+            Builtin::Include | Builtin::Exclude => {
+                let elem = self.expect_set_arg(args.first().copied(), span);
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, Some(elem));
+                    self.unify(ty, elem, span);
+                }
+                self.set_ty(elem)
+            }
+            Builtin::Union | Builtin::Intersect | Builtin::Differ => {
+                let elem = self.expect_set_arg(args.first().copied(), span);
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, None);
+                    let expected = self.set_ty(elem);
+                    self.unify(ty, expected, span);
+                }
+                self.set_ty(elem)
+            }
+            Builtin::Members => {
+                let elem = self.expect_set_arg(args.first().copied(), span);
+                self.array_ty(elem)
+            }
+            Builtin::Gcd => {
+                self.expect_int_arg(args.first().copied(), span);
+                self.expect_int_arg(args.get(1).copied(), span);
+                self.int
+            }
+            Builtin::Clamp => self.clamp_type(args, span),
+            Builtin::Seed | Builtin::Sleep | Builtin::Halt => {
+                self.expect_int_arg(args.first().copied(), span);
+                self.unit
+            }
+            Builtin::Random => self.float,
+            Builtin::RandomWhole | Builtin::Now => {
+                if which == Builtin::RandomWhole {
+                    self.expect_int_arg(args.first().copied(), span);
+                    self.expect_int_arg(args.get(1).copied(), span);
+                }
+                self.int
+            }
+            Builtin::Stamp => {
+                self.expect_int_arg(args.first().copied(), span);
+                self.str_ty
+            }
+            Builtin::StampIn => {
+                self.expect_int_arg(args.first().copied(), span);
+                text(self, 1);
+                self.str_ty
+            }
+            Builtin::ParseStamp => {
+                text(self, 0);
+                self.result_ty(self.int, self.str_ty)
+            }
+            Builtin::Exists => {
+                text(self, 0);
+                self.bool_ty
+            }
+            Builtin::Delete | Builtin::MakeDir | Builtin::Append => {
+                text(self, 0);
+                if which == Builtin::Append {
+                    text(self, 1);
+                }
+                self.result_ty(self.unit, self.str_ty)
+            }
+            Builtin::Rename | Builtin::Copy | Builtin::JoinPath => {
+                text(self, 0);
+                text(self, 1);
+                if which == Builtin::JoinPath {
+                    self.str_ty
+                } else {
+                    self.result_ty(self.unit, self.str_ty)
+                }
+            }
+            Builtin::ListDir => {
+                text(self, 0);
+                let rows = self.array_ty(self.str_ty);
+                self.result_ty(rows, self.str_ty)
+            }
+            Builtin::Meta => {
+                text(self, 0);
+                let pair = self.pair_ty(self.int, self.bool_ty);
+                self.result_ty(pair, self.str_ty)
+            }
+            Builtin::ReadBytes | Builtin::Gunzip | Builtin::Gzip => {
+                if which == Builtin::ReadBytes {
+                    text(self, 0);
+                } else if let Some(arg) = args.first().copied() {
+                    let ty = self.eval_expr(arg, Some(self.bytes_ty));
+                    self.unify(ty, self.bytes_ty, span);
+                }
+                self.result_ty(self.bytes_ty, self.str_ty)
+            }
+            Builtin::WriteBytes => {
+                text(self, 0);
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, Some(self.bytes_ty));
+                    self.unify(ty, self.bytes_ty, span);
+                }
+                self.result_ty(self.unit, self.str_ty)
+            }
+            Builtin::ReadChunk => {
+                text(self, 0);
+                self.expect_int_arg(args.get(1).copied(), span);
+                self.expect_int_arg(args.get(2).copied(), span);
+                self.result_ty(self.bytes_ty, self.str_ty)
+            }
+            Builtin::TempFile | Builtin::TempDir => self.result_ty(self.str_ty, self.str_ty),
+            Builtin::Parent | Builtin::FileName | Builtin::Extension | Builtin::Env => {
+                text(self, 0);
+                self.option_ty(self.str_ty)
+            }
+            Builtin::Absolute | Builtin::NormalizePath => {
+                text(self, 0);
+                if which == Builtin::NormalizePath {
+                    self.str_ty
+                } else {
+                    self.result_ty(self.str_ty, self.str_ty)
+                }
+            }
+            Builtin::Args => self.array_ty(self.str_ty),
+            Builtin::Input => self.option_ty(self.str_ty),
+            Builtin::Shout => {
+                if let Some(arg) = args.first().copied() {
+                    self.eval_expr(arg, None);
+                }
+                self.unit
+            }
+            Builtin::Run => {
+                text(self, 0);
+                if let Some(arg) = args.get(1).copied() {
+                    let ty = self.eval_expr(arg, None);
+                    let expected = self.array_ty(self.str_ty);
+                    self.unify(ty, expected, span);
+                }
+                let texts = self.pair_ty(self.str_ty, self.str_ty);
+                let pair = self.pair_ty(self.int, texts);
+                self.result_ty(pair, self.str_ty)
+            }
+            Builtin::LogMsg => {
+                text(self, 0);
+                text(self, 1);
+                self.unit
+            }
+            Builtin::AssertEq => {
+                if let (Some(left), Some(right)) = (args.first().copied(), args.get(1).copied()) {
+                    let lhs = self.eval_expr(left, None);
+                    let rhs = self.eval_expr(right, Some(lhs));
+                    self.unify(lhs, rhs, span);
+                }
+                self.unit
+            }
+            Builtin::Csv => {
+                text(self, 0);
+                let row = self.array_ty(self.str_ty);
+                let rows = self.array_ty(row);
+                self.result_ty(rows, self.str_ty)
+            }
+            Builtin::ToCsv => {
+                if let Some(arg) = args.first().copied() {
+                    let ty = self.eval_expr(arg, None);
+                    let row = self.array_ty(self.str_ty);
+                    let rows = self.array_ty(row);
+                    self.unify(ty, rows, span);
+                }
+                self.str_ty
+            }
+            Builtin::BytesOf => {
+                text(self, 0);
+                self.bytes_ty
+            }
+            Builtin::Utf8 | Builtin::Unhex | Builtin::Unbase64 => {
+                if let Some(arg) = args.first().copied() {
+                    let expect = if which == Builtin::Utf8 {
+                        self.bytes_ty
+                    } else {
+                        self.str_ty
+                    };
+                    let ty = self.eval_expr(arg, Some(expect));
+                    self.unify(ty, expect, span);
+                }
+                if which == Builtin::Utf8 {
+                    self.result_ty(self.str_ty, self.str_ty)
+                } else {
+                    self.result_ty(self.bytes_ty, self.str_ty)
+                }
+            }
+            Builtin::Hex | Builtin::Base64 | Builtin::Sha256 => {
+                if let Some(arg) = args.first().copied() {
+                    let ty = self.eval_expr(arg, Some(self.bytes_ty));
+                    self.unify(ty, self.bytes_ty, span);
+                }
+                self.str_ty
+            }
+            _ => {
+                for arg in args {
+                    self.eval_expr(*arg, None);
+                }
+                self.error
+            }
+        }
+    }
+
+    fn expect_int_arg(&mut self, arg: Option<ExprId>, span: Span) {
+        let Some(arg) = arg else {
+            return;
+        };
+        let ty = self.eval_expr(arg, Some(self.int));
+        self.unify(ty, self.int, span);
+    }
+
+    fn expect_list_arg(&mut self, arg: Option<ExprId>, span: Span) -> u32 {
+        let Some(arg) = arg else {
+            return self.error;
+        };
+        let ty = self.eval_expr(arg, None);
+        match self.node(ty) {
+            Node::Array(elem) => elem,
+            Node::Unbound => {
+                let elem = self.fresh();
+                let array = self.array_ty(elem);
+                self.unify(ty, array, span);
+                elem
+            }
+            Node::Error => self.error,
+            _ => {
+                let name = self.render(ty);
+                self.error(span, format!("type error: expected a list, found {name}"));
+                self.error
+            }
+        }
+    }
+
+    fn expect_set_arg(&mut self, arg: Option<ExprId>, span: Span) -> u32 {
+        let Some(arg) = arg else {
+            return self.error;
+        };
+        let ty = self.eval_expr(arg, None);
+        match self.node(ty) {
+            Node::Set(elem) => elem,
+            Node::Unbound => {
+                let elem = self.fresh();
+                let set = self.set_ty(elem);
+                self.unify(ty, set, span);
+                elem
+            }
+            Node::Error => self.error,
+            _ => {
+                let name = self.render(ty);
+                self.error(span, format!("type error: expected a set, found {name}"));
+                self.error
+            }
+        }
+    }
+
+    fn list_pop_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let elem = self.expect_list_arg(args.first().copied(), span);
+        let list = self.array_ty(elem);
+        let pair = self.pair_ty(elem, list);
+        self.option_ty(pair)
+    }
+
+    fn list_insert_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let elem = self.expect_list_arg(args.first().copied(), span);
+        self.expect_int_arg(args.get(1).copied(), span);
+        if let Some(arg) = args.get(2).copied() {
+            let ty = self.eval_expr(arg, Some(elem));
+            self.unify(ty, elem, span);
+        }
+        self.array_ty(elem)
+    }
+
+    fn list_push_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let elem = self.expect_list_arg(args.first().copied(), span);
+        if let Some(arg) = args.get(1).copied() {
+            let ty = self.eval_expr(arg, Some(elem));
+            self.unify(ty, elem, span);
+        }
+        self.array_ty(elem)
+    }
+
+    fn sort_by_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let elem = self.expect_list_arg(args.first().copied(), span);
+        if let Some(arg) = args.get(1).copied() {
+            let ty = self.eval_expr(arg, None);
+            let fun = self.fun_ty(vec![elem, elem], self.int);
+            self.unify(ty, fun, span);
+        }
+        self.array_ty(elem)
+    }
+
+    fn has_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let Some(arg) = args.first().copied() else {
+            return self.error;
+        };
+        let ty = self.eval_expr(arg, None);
+        let elem = match self.node(ty) {
+            Node::Array(elem) | Node::Set(elem) => elem,
+            Node::Unbound => {
+                let elem = self.fresh();
+                let array = self.array_ty(elem);
+                self.unify(ty, array, span);
+                elem
+            }
+            Node::Error => self.error,
+            _ => {
+                let name = self.render(ty);
+                self.error(
+                    span,
+                    format!("type error: has expects a list or a set, found {name}"),
+                );
+                self.error
+            }
+        };
+        if let Some(value) = args.get(1).copied() {
+            let found = self.eval_expr(value, Some(elem));
+            self.unify(found, elem, span);
+        }
+        self.bool_ty
+    }
+
+    fn flatten_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        let Some(arg) = args.first().copied() else {
+            return self.error;
+        };
+        let ty = self.eval_expr(arg, None);
+        match self.node(ty) {
+            Node::Array(inner) => match self.node(inner) {
+                Node::Array(elem) => self.array_ty(elem),
+                Node::Unbound => {
+                    let elem = self.fresh();
+                    let nested = self.array_ty(elem);
+                    self.unify(inner, nested, span);
+                    self.array_ty(elem)
+                }
+                Node::Error => self.error,
+                _ => {
+                    let name = self.render(inner);
+                    self.error(
+                        span,
+                        format!(
+                            "type error: flatten expects a list of lists, found list of {name}"
+                        ),
+                    );
+                    self.error
+                }
+            },
+            Node::Unbound => {
+                let elem = self.fresh();
+                let nested = self.array_ty(elem);
+                let outer = self.array_ty(nested);
+                self.unify(ty, outer, span);
+                self.array_ty(elem)
+            }
+            Node::Error => self.error,
+            _ => {
+                let name = self.render(ty);
+                self.error(
+                    span,
+                    format!("type error: flatten expects a list, found {name}"),
+                );
+                self.error
+            }
+        }
+    }
+
+    fn clamp_type(&mut self, args: &[ExprId], span: Span) -> u32 {
+        if args.len() != 3 {
+            return self.error;
+        }
+        let value = self.eval_expr(args[0], None);
+        let low = self.eval_expr(args[1], None);
+        let high = self.eval_expr(args[2], None);
+        self.unify(low, value, span);
+        self.unify(high, value, span);
+        if self.expect_number(value, span) {
+            value
+        } else {
+            self.error
         }
     }
 
@@ -2678,6 +3240,10 @@ impl<'a> Cx<'a> {
                 let left = self.subst_ty(left, map);
                 let right = self.subst_ty(right, map);
                 self.pair_ty(left, right)
+            }
+            Node::Set(elem) => {
+                let elem = self.subst_ty(elem, map);
+                self.set_ty(elem)
             }
             Node::StructApp { index, args } => {
                 let args = args
@@ -3461,6 +4027,9 @@ fn comparable_value(node: &Node) -> bool {
             | Node::Option(_)
             | Node::Result(_, _)
             | Node::Map(_, _)
+            | Node::Pair(_, _)
+            | Node::Set(_)
+            | Node::Bytes
     )
 }
 

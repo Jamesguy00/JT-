@@ -390,6 +390,10 @@ impl Printer<'_> {
                     self.push(", ");
                     self.ty(right);
                 }
+                ("Set", [inner]) => {
+                    self.push("set of ");
+                    self.ty(inner);
+                }
                 _ => {
                     self.push(name);
                     if !args.is_empty() {
@@ -762,6 +766,17 @@ impl Printer<'_> {
                 self.write_body(body);
                 self.newline();
                 self.push(".task");
+            }
+            ExprKind::SetLit(items) => {
+                let items = items.clone();
+                self.push("set[");
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        self.push(", ");
+                    }
+                    self.expr(*item, 0);
+                }
+                self.push("]");
             }
             ExprKind::MapLit(pairs) => {
                 let pairs = pairs.clone();

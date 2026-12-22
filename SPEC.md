@@ -21,7 +21,7 @@ text    = '"' { text-piece } '"'
 
 A text piece is an escape (`\n`, `\r`, `\t`, `\"`, `\\`), a literal character other than `"`, `\`, or newline, a doubled brace (`{{` or `}}`), or an interpolation `{ expr }`. An unknown escape, a raw newline, or an unclosed quote is an error. An integer that does not fit in `i64` is an error. `1.` is the integer `1` and a sentence period. `1..2` is an integer, `..`, and an integer. `1.5` is a real. `.name` with no space is a closer. A bare `.` is a period. `'s` is a field.
 
-Keywords include `task`, `hold`, `redo`, `yield`, `ask`, `else`, `repeat`, `while`, `each`, `in`, `skip`, `leave`, `form`, `choice`, `pick`, `open`, `shared`, `show`, `slot`, `arm`, `case`, `of`, `with`, `sharing`, `do`, `when`, `yes`, `no`, `or`, `back`, `to`, `whole`, `real`, `flag`, `text`, `none`, `list`, `table`, `maybe`, `outcome`, `got`, `miss`, `done`, `stuck`, `promise`, `fulfill`, `for`, `error`, `fail`, and `pair`. A type word, `show`, and `skip` or `leave` when they are not followed by `.`, can also be a name. `note` always starts a comment.
+Keywords include `task`, `hold`, `redo`, `yield`, `ask`, `else`, `repeat`, `while`, `each`, `in`, `skip`, `leave`, `form`, `choice`, `pick`, `open`, `shared`, `show`, `slot`, `arm`, `case`, `of`, `with`, `sharing`, `do`, `when`, `yes`, `no`, `or`, `back`, `to`, `whole`, `real`, `flag`, `text`, `none`, `list`, `table`, `maybe`, `outcome`, `got`, `miss`, `done`, `stuck`, `promise`, `fulfill`, `for`, `error`, `fail`, `pair`, `set`, and `bytes`. A type word, `show`, and `skip` or `leave` when they are not followed by `.`, can also be a name. `note` always starts a comment.
 
 ## Types
 
@@ -32,7 +32,8 @@ type = "task" [ "<" ident {"," ident} ">" ] "(" [type {"," type}] ")" type
      | "maybe" "of" type
      | "outcome" "of" type "," type
      | "pair" "of" type "," type
-     | "whole" | "real" | "flag" | "text" | "none"
+     | "set" "of" type
+     | "whole" | "real" | "flag" | "text" | "bytes" | "none"
      | name [ "of" type {"," type} ]
      | "(" type ")"
 ```
@@ -43,7 +44,7 @@ A range is the type of `start..end`. It is not written as an annotation. `maybe 
 
 There is one integer type and one real type. Integer and real mix in `+`, `-`, `*`, `/`, and the ordered comparisons. The integer is promoted and the result is a real. A real result that is not finite is a runtime error. `%` accepts only integers. No other implicit conversions. `==` and `!=` require both sides to be the same type. They accept `whole`, `real`, `flag`, `text`, `none`, lists, forms, choices, `maybe`, and `outcome`. `&&` and `||` require `flag`. `+` also concatenates two texts. `<`, `<=`, `>`, and `>=` also compare two texts by Unicode scalar value, so `"a" < "b"` and `"app" < "apple"`.
 
-An `ask` with `else` has the type of both branches, which must match. An `ask` without `else` has type `none`, and its body must have type `none`. A `do` block's type is its trailing value, or `none`. `repeat` requires a `flag` condition. `each` accepts a list (the binding is the element), text (the binding is `text`), a range (the binding is `whole`), a table (the binding is the key, in insertion order), or a form that fulfills `Next` (the binding is that promise's element). `pair of A, B` is the type of `pair[a, b]`. `pair's first` and `pair's second` read the two values.
+An `ask` with `else` has the type of both branches, which must match. An `ask` without `else` has type `none`, and its body must have type `none`. A `do` block's type is its trailing value, or `none`. `repeat` requires a `flag` condition. `each` accepts a list (the binding is the element), text (the binding is `text`), a range (the binding is `whole`), a table (the binding is the key, in insertion order), or a form that fulfills `Next` (the binding is that promise's element). `pair of A, B` is the type of `pair[a, b]`. `pair's first` and `pair's second` read the two values. `set of T` is the type of `set[a, b]`. A set keeps one copy of each member. `each` walks a set in display order. `bytes` is a sequence of bytes. `len` counts list items, set members, text characters, or bytes.
 
 Type errors are static. They name the span of the offending expression and are rendered with the source line, carets, and a `help:` line that says one way to fix the problem. A type parameter is printed by its name, such as `T`. A chunk that fails to type-check does not run.
 
@@ -176,7 +177,7 @@ These names exist before any program runs. They are not values.
 | Call | Result |
 | --- | --- |
 | `show value.` | Writes `value` and a newline. Returns `none`. `show` is also a statement. |
-| `len(value)` | Length of a list, or the number of characters in text. |
+| `len(value)` | Length of a list or set, characters in text, or bytes. |
 | `abs(number)` | Absolute value. The result has the same numeric type. |
 | `floor(number)`, `ceil(number)`, `round(number)` | A `whole`. `round` uses half away from zero. A whole input is unchanged. A result outside the whole range is `integer overflow`. |
 | `sqrt(number)` | A `real`. A negative input is `square root of a negative number`. |
@@ -198,6 +199,39 @@ These names exist before any program runs. They are not values.
 | `get(table, key)` | `got of value` or `miss`. |
 | `keys(table)` | The keys in insertion order. |
 | `write(path, text)` | `outcome of none, text`. `done` means the file was written. `stuck` is why it could not be written. |
+| `replace(text, from, to)` | `text` with every `from` replaced by `to`. |
+| `starts(text, prefix)`, `ends(text, suffix)` | `yes` when the text starts or ends with that piece. |
+| `find(text, part)` | `got of` the character index, or `miss`. |
+| `repeat(text, n)`, `pad(text, width)`, `pad_left(text, width)` | Repeated text, or text padded with spaces to `width`. |
+| `lower(text)`, `upper(text)` | Lowercase or uppercase text. |
+| `pop(list)` | `got of pair[last, rest]`, or `miss` when the list is empty. |
+| `insert(list, index, value)`, `remove(list, index)` | A new list. An index outside the list is a runtime error. |
+| `reverse(list)`, `sort(list)`, `unique(list)`, `flatten(lists)` | A new list. `sort` accepts whole, real, or text of one type. |
+| `sort_by(list, order)` | A new list. `order` is a task of two items that returns a negative whole when the first item comes first. |
+| `index_of(list, value)` | `got of` the index, or `miss`. |
+| `has(list or set, value)` | `yes` when the value is present. |
+| `enqueue`, `dequeue`, `push_front`, `pop_front` | Queue and deque operations on a list. `pop` is the stack pop. |
+| `heap_push(list, value)`, `heap_pop(list)` | A binary heap stored in a list. The smallest item comes out first. |
+| `drop(table, key)`, `has_key(table, key)`, `values(table)`, `entries(table)`, `merge(left, right)` | Table updates and views. `merge` keeps the left position and takes the right value. `entries` is a list of pairs. |
+| `include(set, value)`, `exclude(set, value)`, `union`, `intersect`, `differ`, `members(set)` | Set updates. `members` returns the members as a list. |
+| `gcd(a, b)`, `clamp(value, low, high)` | Greatest common divisor, and a value limited to the range. |
+| `seed(n)`, `random()`, `random_whole(low, high)` | A seedable generator. `random` is a real from 0 up to but not including 1. `random_whole` includes both ends. |
+| `now()`, `sleep(ms)`, `stamp(ms)`, `stamp_in(ms, zone)`, `parse_stamp(text)` | Milliseconds since 1970, a pause, and ISO-8601 stamps. `zone` is `Z` or a fixed offset such as `+07:00`. |
+| `exists(path)`, `delete(path)`, `rename(from, to)`, `copy(from, to)`, `list_dir(path)`, `make_dir(path)`, `meta(path)` | File and directory operations. `list_dir` returns sorted names. `meta` is `pair[size, is_dir]`. Failures are `stuck`. |
+| `append(path, text)`, `read_bytes(path)`, `write_bytes(path, bytes)`, `read_chunk(path, offset, count)` | Append text, read or write bytes, and read a slice of a file. |
+| `temp_file()`, `temp_dir()` | `outcome of text, text` naming a new temporary file or directory. |
+| `join_path(a, b)`, `parent(path)`, `file_name(path)`, `extension(path)`, `absolute(path)`, `normalize_path(path)` | Path pieces. `absolute` is an outcome. |
+| `args()`, `input()`, `shout(value)` | Arguments after the file name, one line of standard input (`miss` at the end), and a line on standard error. |
+| `env(name)` | `got of` the environment value, or `miss`. |
+| `run(program, args)` | `outcome of pair of whole, pair of text, text`: exit code, standard output, and standard error. |
+| `halt(code)` | Stops the program. `jtminus run` exits with that status. |
+| `log_line(level, message)` | Writes `level: message` to standard error. |
+| `assert_eq(left, right)` | Passes when the values are equal. A failure prints both values. |
+| `matches(text, pattern)`, `capture(text, pattern)` | A pattern of literals, `.`, `*`, `+`, `?`, `^`, `$`, `[...]`, `\d`, `\w`, and `\s`. `capture` returns the first whole match. |
+| `csv(text)`, `to_csv(rows)` | CSV rows. A quoted field may contain a comma, a quote, or a newline. |
+| `bytes(text)`, `utf8(bytes)`, `hex(bytes)`, `unhex(text)`, `base64(bytes)`, `unbase64(text)` | Bytes and their text encodings. |
+| `sha256(bytes)` | The SHA-256 digest as lowercase hex. |
+| `gzip(bytes)`, `gunzip(bytes)` | Gzip compression. A failure is `stuck`. |
 
 A relative path is resolved from the file that is running. In the REPL it is resolved from the current directory. An absolute path is used as written.
 
@@ -214,15 +248,15 @@ Tasks are top-level and visible throughout the chunk, including their own bodies
 
 ## Names and failures
 
-`show`, `len`, `abs`, `min`, `max`, `push`, `text`, `whole`, and `assert` are built in. Any other missing name is an undefined variable. Task names and built-ins are not assignment targets. A built-in cannot be passed as a value. A task name can.
+The calls in the standard library table are built in. A user binding may hide a built-in name. Any other missing name is an undefined variable. Task names and built-ins are not assignment targets. A built-in cannot be passed as a value. A task name can.
 
 A chunk that fails to parse, resolve, type-check, or run does not keep the bindings it introduced. Output that was already printed stays.
 
 ## Programs and the REPL
 
-`jtminus run file.jtm` compiles the chunk to bytecode and executes it. The final value is not printed. The bytecode runner agrees with the tree-walk interpreter, including a call stack of 64 frames. `show` writes the display form and a newline. `jtminus check file.jtm` type-checks that file and the files it opens, and does not run them. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
+`jtminus run file.jtm` compiles the chunk to bytecode and executes it. Arguments after the file, or after `--`, are the list `args()` returns. The final value is not printed. The bytecode runner agrees with the tree-walk interpreter, including a call stack of 64 frames. `show` writes the display form and a newline. `jtminus check file.jtm` type-checks that file and the files it opens, and does not run them. Errors include the file name, line, column, source line, carets, and a `help:` line. The process exits with status 1.
 
-`jtminus test file.jtm` runs the file, then calls each task whose name starts with `test_` and that takes no parameters. A task such as `task test_add (n: whole).` is reported as `a test takes no arguments` and is not called. `assert` is the usual check. One failure does not skip the remaining tests. The command prints `ok name` or `fail name`, then `N passed, M failed`. It exits with status 1 when any test fails or the file itself fails to type-check. A file with no `test_` tasks prints `0 tests` and exits with status 0. Tasks named `test_` in an opened file are not part of this run. The file's top level runs as setup, so a test file should not print there.
+`jtminus test file.jtm` runs the file, then calls each task whose name starts with `test_` and that takes no parameters. A filter keeps only names that contain it. A name that starts with `test_skip_` is printed as `skip` and is not called. When the file defines `task setup ().`, that task runs before each test. A task such as `task test_add (n: whole).` is reported as `a test takes no arguments` and is not called. `assert` is the usual check. One failure does not skip the remaining tests. The command prints `ok name` or `fail name`, then `N passed, M failed`. It exits with status 1 when any test fails or the file itself fails to type-check. A file with no `test_` tasks prints `0 tests` and exits with status 0. Tasks named `test_` in an opened file are not part of this run. The file's top level runs as setup, so a test file should not print there.
 
 `jtminus fmt file.jtm` parses the file and writes it back in a stable layout: two-space indents, spaces around operators, and a trailing newline. `note` comments that are outside strings are kept. Running `jtminus fmt` again does not change the file. A syntax error is printed and the file is left as it was.
 
@@ -230,4 +264,4 @@ A chunk that fails to parse, resolve, type-check, or run does not keep the bindi
 
 With no arguments, `jtminus` reads entries from standard input. The prompt is `> `. An entry may span lines until strings and brackets are closed and the parser accepts the text. A finished mistake is complete, so the REPL shows the error. A non-`none` value is printed. Bindings and tasks survive across entries.
 
-Display forms: integers in decimal, reals in their decimal form, `yes` and `no`, text contents, `none`, lists as `list[1, 2, 3]`, tables as `table[k: v]`, forms as `Name with field: value`, `got of` / `miss` / `done of` / `stuck of`, other choices as `Name's Variant of value`, tasks as `task`, and ranges as `0..10`.
+Display forms: integers in decimal, reals in their decimal form, `yes` and `no`, text contents, `none`, lists as `list[1, 2, 3]`, sets as `set[1, 2]`, bytes as `bytes` followed by hex, tables as `table[k: v]`, forms as `Name with field: value`, `got of` / `miss` / `done of` / `stuck of`, other choices as `Name's Variant of value`, tasks as `task`, and ranges as `0..10`.

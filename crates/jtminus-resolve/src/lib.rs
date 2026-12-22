@@ -73,6 +73,95 @@ pub fn builtin_seed() -> ResolveSeed {
             ("put".to_string(), builtin(Builtin::Insert, 3)),
             ("get".to_string(), builtin(Builtin::Get, 2)),
             ("keys".to_string(), builtin(Builtin::Keys, 1)),
+            ("replace".to_string(), builtin(Builtin::Replace, 3)),
+            ("starts".to_string(), builtin(Builtin::Starts, 2)),
+            ("ends".to_string(), builtin(Builtin::Ends, 2)),
+            ("find".to_string(), builtin(Builtin::Find, 2)),
+            ("repeat".to_string(), builtin(Builtin::Repeat, 2)),
+            ("pad".to_string(), builtin(Builtin::Pad, 2)),
+            ("pad_left".to_string(), builtin(Builtin::PadLeft, 2)),
+            ("lower".to_string(), builtin(Builtin::Lower, 1)),
+            ("upper".to_string(), builtin(Builtin::Upper, 1)),
+            ("pop".to_string(), builtin(Builtin::Pop, 1)),
+            ("insert".to_string(), builtin(Builtin::ListInsert, 3)),
+            ("remove".to_string(), builtin(Builtin::Remove, 2)),
+            ("reverse".to_string(), builtin(Builtin::Reverse, 1)),
+            ("sort".to_string(), builtin(Builtin::Sort, 1)),
+            ("sort_by".to_string(), builtin(Builtin::SortBy, 2)),
+            ("index_of".to_string(), builtin(Builtin::IndexOf, 2)),
+            ("has".to_string(), builtin(Builtin::Has, 2)),
+            ("unique".to_string(), builtin(Builtin::Unique, 1)),
+            ("flatten".to_string(), builtin(Builtin::Flatten, 1)),
+            ("enqueue".to_string(), builtin(Builtin::Enqueue, 2)),
+            ("dequeue".to_string(), builtin(Builtin::Dequeue, 1)),
+            ("push_front".to_string(), builtin(Builtin::PushFront, 2)),
+            ("pop_front".to_string(), builtin(Builtin::PopFront, 1)),
+            ("heap_push".to_string(), builtin(Builtin::HeapPush, 2)),
+            ("heap_pop".to_string(), builtin(Builtin::HeapPop, 1)),
+            ("drop".to_string(), builtin(Builtin::Drop, 2)),
+            ("has_key".to_string(), builtin(Builtin::HasKey, 2)),
+            ("values".to_string(), builtin(Builtin::Values, 1)),
+            ("entries".to_string(), builtin(Builtin::Entries, 1)),
+            ("merge".to_string(), builtin(Builtin::Merge, 2)),
+            ("include".to_string(), builtin(Builtin::Include, 2)),
+            ("exclude".to_string(), builtin(Builtin::Exclude, 2)),
+            ("union".to_string(), builtin(Builtin::Union, 2)),
+            ("intersect".to_string(), builtin(Builtin::Intersect, 2)),
+            ("differ".to_string(), builtin(Builtin::Differ, 2)),
+            ("members".to_string(), builtin(Builtin::Members, 1)),
+            ("gcd".to_string(), builtin(Builtin::Gcd, 2)),
+            ("clamp".to_string(), builtin(Builtin::Clamp, 3)),
+            ("seed".to_string(), builtin(Builtin::Seed, 1)),
+            ("random".to_string(), builtin(Builtin::Random, 0)),
+            ("random_whole".to_string(), builtin(Builtin::RandomWhole, 2)),
+            ("now".to_string(), builtin(Builtin::Now, 0)),
+            ("sleep".to_string(), builtin(Builtin::Sleep, 1)),
+            ("stamp".to_string(), builtin(Builtin::Stamp, 1)),
+            ("stamp_in".to_string(), builtin(Builtin::StampIn, 2)),
+            ("parse_stamp".to_string(), builtin(Builtin::ParseStamp, 1)),
+            ("exists".to_string(), builtin(Builtin::Exists, 1)),
+            ("delete".to_string(), builtin(Builtin::Delete, 1)),
+            ("rename".to_string(), builtin(Builtin::Rename, 2)),
+            ("copy".to_string(), builtin(Builtin::Copy, 2)),
+            ("list_dir".to_string(), builtin(Builtin::ListDir, 1)),
+            ("make_dir".to_string(), builtin(Builtin::MakeDir, 1)),
+            ("meta".to_string(), builtin(Builtin::Meta, 1)),
+            ("append".to_string(), builtin(Builtin::Append, 2)),
+            ("read_bytes".to_string(), builtin(Builtin::ReadBytes, 1)),
+            ("write_bytes".to_string(), builtin(Builtin::WriteBytes, 2)),
+            ("read_chunk".to_string(), builtin(Builtin::ReadChunk, 3)),
+            ("temp_file".to_string(), builtin(Builtin::TempFile, 0)),
+            ("temp_dir".to_string(), builtin(Builtin::TempDir, 0)),
+            ("join_path".to_string(), builtin(Builtin::JoinPath, 2)),
+            ("parent".to_string(), builtin(Builtin::Parent, 1)),
+            ("file_name".to_string(), builtin(Builtin::FileName, 1)),
+            ("extension".to_string(), builtin(Builtin::Extension, 1)),
+            ("absolute".to_string(), builtin(Builtin::Absolute, 1)),
+            (
+                "normalize_path".to_string(),
+                builtin(Builtin::NormalizePath, 1),
+            ),
+            ("args".to_string(), builtin(Builtin::Args, 0)),
+            ("input".to_string(), builtin(Builtin::Input, 0)),
+            ("shout".to_string(), builtin(Builtin::Shout, 1)),
+            ("env".to_string(), builtin(Builtin::Env, 1)),
+            ("run".to_string(), builtin(Builtin::Run, 2)),
+            ("halt".to_string(), builtin(Builtin::Halt, 1)),
+            ("log_line".to_string(), builtin(Builtin::LogMsg, 2)),
+            ("assert_eq".to_string(), builtin(Builtin::AssertEq, 2)),
+            ("matches".to_string(), builtin(Builtin::Matches, 2)),
+            ("capture".to_string(), builtin(Builtin::Capture, 2)),
+            ("csv".to_string(), builtin(Builtin::Csv, 1)),
+            ("to_csv".to_string(), builtin(Builtin::ToCsv, 1)),
+            ("bytes".to_string(), builtin(Builtin::BytesOf, 1)),
+            ("utf8".to_string(), builtin(Builtin::Utf8, 1)),
+            ("hex".to_string(), builtin(Builtin::Hex, 1)),
+            ("unhex".to_string(), builtin(Builtin::Unhex, 1)),
+            ("base64".to_string(), builtin(Builtin::Base64, 1)),
+            ("unbase64".to_string(), builtin(Builtin::Unbase64, 1)),
+            ("sha256".to_string(), builtin(Builtin::Sha256, 1)),
+            ("gzip".to_string(), builtin(Builtin::Gzip, 1)),
+            ("gunzip".to_string(), builtin(Builtin::Gunzip, 1)),
         ],
         global_count: 0,
         function_count: 0,
@@ -297,7 +386,10 @@ impl<'a> Resolver<'a> {
             .collect();
         for (offset, (name, span, arity)) in declared.into_iter().enumerate() {
             let index = self.function_base + offset as u32;
-            if self.scopes[0].contains_key(&name) {
+            if self.scopes[0]
+                .get(&name)
+                .is_some_and(|binding| !matches!(binding, Binding::Builtin { .. }))
+            {
                 self.error(span, format!("duplicate binding `{name}`"));
                 continue;
             }
@@ -608,6 +700,13 @@ impl<'a> Resolver<'a> {
                 let right = self.resolve_expr(right);
                 ExprKind::Pair(left, right)
             }
+            jtminus_syntax::ExprKind::SetLit(items) => {
+                let items = items
+                    .into_iter()
+                    .map(|item| self.resolve_expr(item))
+                    .collect();
+                ExprKind::SetLit(items)
+            }
             jtminus_syntax::ExprKind::Closure {
                 type_params,
                 bounds,
@@ -756,7 +855,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn bind(&mut self, name: &str, span: Span, publish: bool) -> Place {
-        if self.scope_has(name) {
+        if self.scope_has(name) && !self.shadows_builtin(name) {
             self.error(span, format!("duplicate binding `{name}`"));
         }
         if self.in_function {
@@ -945,6 +1044,12 @@ impl<'a> Resolver<'a> {
         self.scopes
             .last()
             .is_some_and(|scope| scope.contains_key(name))
+    }
+
+    /// A user binding may hide a built-in. A second user binding of the same
+    /// name in that scope is still a duplicate.
+    fn shadows_builtin(&self, name: &str) -> bool {
+        self.scopes.len() == 1 && matches!(self.scopes[0].get(name), Some(Binding::Builtin { .. }))
     }
 
     fn prepare_types(&mut self) {

@@ -18,6 +18,7 @@ use jtminus_syntax::{parse, render, Diagnostic, Span};
 
 mod bytecode;
 mod interpret;
+mod stdlib;
 
 pub use bytecode::Bytecode;
 pub use interpret::{Backend, Output, TreeWalk};
@@ -102,6 +103,10 @@ pub enum Value {
     /// Key-value pairs in insertion order. An existing key keeps its place.
     Map(Vec<(Value, Value)>),
     Pair(Box<Value>, Box<Value>),
+    /// Raw bytes. Display is `bytes` followed by lowercase hex.
+    Bytes(Vec<u8>),
+    /// Members in display order. Duplicates are dropped.
+    Set(Vec<Value>),
     Unit,
 }
 
@@ -119,6 +124,8 @@ impl Value {
             Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => "task",
             Value::Map(_) => "table",
             Value::Pair(_, _) => "pair",
+            Value::Bytes(_) => "bytes",
+            Value::Set(_) => "set",
             Value::Unit => "none",
         }
     }
@@ -183,6 +190,23 @@ impl std::fmt::Display for Value {
                 }
             }
             Value::Pair(left, right) => write!(formatter, "pair[{left}, {right}]"),
+            Value::Bytes(bytes) => {
+                write!(formatter, "bytes")?;
+                for byte in bytes {
+                    write!(formatter, "{byte:02x}")?;
+                }
+                Ok(())
+            }
+            Value::Set(items) => {
+                write!(formatter, "set[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        write!(formatter, ", ")?;
+                    }
+                    write!(formatter, "{item}")?;
+                }
+                write!(formatter, "]")
+            }
             Value::Closure(_) | Value::Function(_) | Value::BoundMethod { .. } => {
                 write!(formatter, "task")
             }
@@ -252,6 +276,8 @@ pub enum RuntimeErrorKind {
     CallStackOverflow,
     AssertionFailed,
     InvalidInteger,
+    /// `halt(code)` asks the process to exit with this status.
+    Halt(i64),
 }
 
 pub(crate) fn float_math(
@@ -352,6 +378,7 @@ impl RuntimeError {
             RuntimeErrorKind::CallStackOverflow => "call stack overflow".to_string(),
             RuntimeErrorKind::AssertionFailed => "assertion failed".to_string(),
             RuntimeErrorKind::InvalidInteger => "invalid integer".to_string(),
+            RuntimeErrorKind::Halt(code) => format!("halt {code}"),
         }
     }
 }
@@ -392,6 +419,10 @@ pub struct ExecEnv {
     pub output: Output,
     /// Directory relative `read`, `write`, and `lines` paths start from.
     pub base_dir: PathBuf,
+    /// Arguments after the file name, returned by `args()`.
+    pub args: Vec<String>,
+    /// xorshift state used by `random` and `random_whole`.
+    pub rng: u64,
 }
 
 /// One `test_` function after `run_tests`.
@@ -400,6 +431,8 @@ pub struct TestOutcome {
     pub name: String,
     /// `None` when the test returned normally.
     pub failure: Option<EvalError>,
+    /// The name starts with `test_skip_`, so the test was not called.
+    pub skipped: bool,
 }
 
 /// Bindings and function bodies that survive from one chunk to the next.
@@ -465,8 +498,15 @@ impl Session {
                 closures: Vec::new(),
                 output,
                 base_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                args: Vec::new(),
+                rng: 0x9E37_79B9_7F4A_7C15,
             },
         }
+    }
+
+    /// Arguments `args()` returns. The CLI sets these from the command line.
+    pub fn set_args(&mut self, args: Vec<String>) {
+        self.env.args = args;
     }
 
     pub fn output(&self) -> String {
@@ -508,6 +548,17 @@ impl Session {
     /// A failing test does not stop the later tests. A test with parameters
     /// is reported and not called. Imports' `test_` functions are not run.
     pub fn run_tests(&mut self, path: &Path) -> Result<Vec<TestOutcome>, EvalError> {
+        self.run_tests_filtered(path, None)
+    }
+
+    /// Run tests whose names contain `filter`, when a filter is given.
+    /// `setup()` runs before each test when that task exists. A name that
+    /// starts with `test_skip_` is reported and not called.
+    pub fn run_tests_filtered(
+        &mut self,
+        path: &Path,
+        filter: Option<&str>,
+    ) -> Result<Vec<TestOutcome>, EvalError> {
         let source = std::fs::read_to_string(path).map_err(|error| {
             EvalError::Diagnostics(vec![Diagnostic::error(
                 Span::new(0, 0),
@@ -530,8 +581,23 @@ impl Session {
             })
             .collect();
         self.eval_file(path)?;
+        let has_setup = matches!(
+            self.names.get("setup"),
+            Some(Extern::Function { arity: 0, .. })
+        );
         let mut outcomes = Vec::with_capacity(tests.len());
         for (name, takes_nothing, span) in tests {
+            if filter.is_some_and(|filter| !name.contains(filter)) {
+                continue;
+            }
+            if name.starts_with("test_skip_") {
+                outcomes.push(TestOutcome {
+                    name,
+                    failure: None,
+                    skipped: true,
+                });
+                continue;
+            }
             if !takes_nothing {
                 outcomes.push(TestOutcome {
                     name,
@@ -539,11 +605,26 @@ impl Session {
                         span,
                         "a test takes no arguments".to_string(),
                     )])),
+                    skipped: false,
                 });
                 continue;
             }
+            if has_setup {
+                if let Err(error) = self.call_function("setup") {
+                    outcomes.push(TestOutcome {
+                        name,
+                        failure: Some(error),
+                        skipped: false,
+                    });
+                    continue;
+                }
+            }
             let failure = self.call_function(&name).err();
-            outcomes.push(TestOutcome { name, failure });
+            outcomes.push(TestOutcome {
+                name,
+                failure,
+                skipped: false,
+            });
         }
         Ok(outcomes)
     }
@@ -1915,6 +1996,13 @@ flag(1) || flag(0)"#,
 redo a[0] = 9.
 redo a[1] = a[0].
 show a."#,
+            r#"hold items = sort(list[3, 1, 2]).
+show items.
+show set[2, 1, 2] == set[1, 2].
+show replace("aba", "a", "c").
+seed(1).
+show random_whole(4, 4).
+show sha256(bytes("abc"))."#,
             r#"hold s = 0.
 each i in 0..4.
   ask i == 2.
