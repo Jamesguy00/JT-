@@ -34,3 +34,9 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Benchmarks
+        run: cargo run -p jtminus-cli --release --locked -- bench
+
+      - name: Wasm
+        run: rustup target add wasm32-wasip1 && cargo build -p jtminus-cli --release --locked --target wasm32-wasip1

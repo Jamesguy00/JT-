@@ -768,6 +768,7 @@ struct Machine<'a> {
     calls: Vec<Active>,
     /// `drive` returns when a frame unwinds to this depth. Zero is the outermost run.
     nest: usize,
+    trace: bool,
 }
 
 struct Active {
@@ -816,6 +817,7 @@ impl<'a> Machine<'a> {
             closure_cache: HashMap::new(),
             calls: Vec::new(),
             nest: 0,
+            trace: std::env::var_os("JTMINUS_TRACE").is_some(),
         }
     }
 
@@ -849,11 +851,10 @@ impl<'a> Machine<'a> {
                 if frame.ip >= frame.code.ops.len() {
                     None
                 } else {
-                    let ip = frame.ip;
-                    Some((ip, frame.code.ops[ip].clone()))
+                    Some((frame.ip, Rc::clone(&frame.code)))
                 }
             };
-            let Some((ip, op)) = next else {
+            let Some((ip, code)) = next else {
                 let value = self.leave();
                 if self.calls.len() <= self.nest {
                     return Ok(value);
@@ -862,64 +863,64 @@ impl<'a> Machine<'a> {
                 continue;
             };
             self.calls.last_mut().expect("frame").ip = ip + 1;
-            match op {
-                Op::Const(index) => self.push(self.konst(index)),
+            match &code.ops[ip] {
+                Op::Const(index) => self.push(self.konst(*index)),
                 Op::Unit => self.push(Value::Unit),
-                Op::Load(place) => self.push(self.get_place(place)),
+                Op::Load(place) => self.push(self.get_place(*place)),
                 Op::Store(place) => {
                     let value = self.pop();
-                    self.set_place(place, value);
+                    self.set_place(*place, value);
                 }
                 Op::Pop => {
                     self.pop();
                 }
                 Op::Unary { op, span } => {
                     let value = self.pop();
-                    self.push(apply_unary(op, value, span)?);
+                    self.push(apply_unary(*op, value, *span)?);
                 }
                 Op::Binary { op, span } => {
                     let right = self.pop();
                     let left = self.pop();
-                    self.push(apply_binary(op, &left, &right, span)?);
+                    self.push(apply_binary(*op, &left, &right, *span)?);
                 }
-                Op::Jump { to } => self.jump(to),
+                Op::Jump { to } => self.jump(*to),
                 Op::JumpIfFalse { to, span } => {
-                    if !expect_bool(self.pop(), span)? {
-                        self.jump(to);
+                    if !expect_bool(self.pop(), *span)? {
+                        self.jump(*to);
                     }
                 }
                 Op::JumpIfFalseKeep { to, span } => {
                     let value = self.pop();
-                    if !expect_bool(value.clone(), span)? {
+                    if !expect_bool(value.clone(), *span)? {
                         self.push(value);
-                        self.jump(to);
+                        self.jump(*to);
                     }
                 }
                 Op::JumpIfTrueKeep { to, span } => {
                     let value = self.pop();
-                    if expect_bool(value.clone(), span)? {
+                    if expect_bool(value.clone(), *span)? {
                         self.push(value);
-                        self.jump(to);
+                        self.jump(*to);
                     }
                 }
                 Op::Call { index, argc, span } => {
-                    let args = self.pop_args(argc);
-                    self.push_func(index as usize, args, span)?;
+                    let args = self.pop_args(*argc);
+                    self.push_func(*index as usize, args, *span)?;
                 }
                 Op::Builtin { which, argc, span } => {
-                    let args = self.pop_args(argc);
-                    let value = self.builtin(which, args, span)?;
+                    let args = self.pop_args(*argc);
+                    let value = self.builtin(*which, args, *span)?;
                     self.push(value);
                 }
                 Op::CallValue { argc, span } => {
                     let callee = self.pop();
-                    let args = self.pop_args(argc);
+                    let args = self.pop_args(*argc);
                     match callee {
                         Value::Closure(index) => {
-                            self.push_closure(index as usize, args, span)?;
+                            self.push_closure(index as usize, args, *span)?;
                         }
                         Value::Function(index) => {
-                            self.push_func(index as usize, args, span)?;
+                            self.push_func(index as usize, args, *span)?;
                         }
                         Value::BoundMethod {
                             struct_index,
@@ -931,32 +932,32 @@ impl<'a> Machine<'a> {
                                 method as usize,
                                 *receiver,
                                 args,
-                                span,
+                                *span,
                             )?;
                         }
                         other => {
                             return Err(type_error(
-                                span,
+                                *span,
                                 format!("cannot call {}", other.type_name()),
                             ));
                         }
                     }
                 }
-                Op::Function(index) => self.push(Value::Function(index)),
+                Op::Function(index) => self.push(Value::Function(*index)),
                 Op::BoundMethod {
                     struct_index,
                     method,
                 } => {
                     let receiver = self.pop();
                     self.push(Value::BoundMethod {
-                        struct_index,
-                        method,
+                        struct_index: *struct_index,
+                        method: *method,
                         receiver: Box::new(receiver),
                     });
                 }
                 Op::MakeMap { count } => {
-                    let mut pairs = Vec::with_capacity(count as usize);
-                    for _ in 0..count {
+                    let mut pairs = Vec::with_capacity(*count as usize);
+                    for _ in 0..*count {
                         let value = self.pop();
                         let key = self.pop();
                         pairs.push((key, value));
@@ -970,36 +971,42 @@ impl<'a> Machine<'a> {
                     argc,
                     span,
                 } => {
-                    let args = self.pop_args(argc);
+                    let args = self.pop_args(*argc);
                     let receiver = self.pop();
-                    self.push_method(struct_index as usize, method as usize, receiver, args, span)?;
+                    self.push_method(
+                        *struct_index as usize,
+                        *method as usize,
+                        receiver,
+                        args,
+                        *span,
+                    )?;
                 }
                 Op::Array(count) => {
-                    let items = self.pop_args(count);
+                    let items = self.pop_args(*count);
                     self.push(Value::Array(items));
                 }
                 Op::Index { span } => {
                     let index = self.pop();
                     let container = self.pop();
-                    self.push(read_index(&container, &index, span)?);
+                    self.push(read_index(&container, &index, *span)?);
                 }
                 Op::Slice {
                     has_start,
                     has_end,
                     span,
                 } => {
-                    let end = if has_end { Some(self.pop()) } else { None };
-                    let start = if has_start { Some(self.pop()) } else { None };
+                    let end = if *has_end { Some(self.pop()) } else { None };
+                    let start = if *has_start { Some(self.pop()) } else { None };
                     let container = self.pop();
-                    self.push(read_slice(&container, start.as_ref(), end.as_ref(), span)?);
+                    self.push(read_slice(&container, start.as_ref(), end.as_ref(), *span)?);
                 }
                 Op::Range { span } => {
-                    let end = expect_int(self.pop(), span, "range end")?;
-                    let start = expect_int(self.pop(), span, "range start")?;
+                    let end = expect_int(self.pop(), *span, "range end")?;
+                    let start = expect_int(self.pop(), *span, "range start")?;
                     self.push(Value::Range { start, end });
                 }
                 Op::AppendConst(index) => {
-                    let Value::Str(text) = self.konst(index) else {
+                    let Value::Str(text) = self.konst(*index) else {
                         unreachable!("text constant");
                     };
                     let Value::Str(mut built) = self.pop() else {
@@ -1018,12 +1025,12 @@ impl<'a> Machine<'a> {
                 }
                 Op::EnsureBool { span } => {
                     let value = self.pop();
-                    expect_bool(value.clone(), span)?;
+                    expect_bool(value.clone(), *span)?;
                     self.push(value);
                 }
                 Op::MakeStruct { index, count } => {
-                    let values = self.pop_args(count);
-                    let def = &self.structs[index as usize];
+                    let values = self.pop_args(*count);
+                    let def = &self.structs[*index as usize];
                     let fields = def
                         .fields
                         .iter()
@@ -1037,22 +1044,22 @@ impl<'a> Machine<'a> {
                 }
                 Op::Field { index, span } => {
                     let value = self.pop();
-                    self.push(read_field(value, index, span)?);
+                    self.push(read_field(value, *index, *span)?);
                 }
                 Op::Construct {
                     adt,
                     variant,
                     count,
                 } => {
-                    let fields = self.pop_args(count);
-                    let (name, variant) = self.variant_name(adt, variant);
+                    let fields = self.pop_args(*count);
+                    let (name, variant) = self.variant_name(*adt, *variant);
                     self.push(Value::Enum {
                         name,
                         variant,
                         fields,
                     });
                 }
-                Op::Try { span } => match try_value(self.pop(), span)? {
+                Op::Try { span } => match try_value(self.pop(), *span)? {
                     TryOut::Value(value) => self.push(value),
                     TryOut::Return(value) => {
                         if let Some(value) = self.unwind_to_caller(value)? {
@@ -1065,14 +1072,14 @@ impl<'a> Machine<'a> {
                     local_count,
                     captures,
                 } => {
-                    let captured = self.pop_args(captures);
+                    let captured = self.pop_args(*captures);
                     let source = self.calls.last().expect("frame").source;
                     let hir = self.hir(source).clone();
                     let index = self.closures.len() as u32;
                     self.closures.push(ClosureData {
                         hir,
-                        body,
-                        local_count,
+                        body: *body,
+                        local_count: *local_count,
                         captures: captured,
                     });
                     self.push(Value::Closure(index));
@@ -1104,8 +1111,8 @@ impl<'a> Machine<'a> {
                     self.push(Value::Pair(Box::new(left), Box::new(right)));
                 }
                 Op::MakeSet { count } => {
-                    let mut items = Vec::with_capacity(count as usize);
-                    for _ in 0..count {
+                    let mut items = Vec::with_capacity(*count as usize);
+                    for _ in 0..*count {
                         items.push(self.pop());
                     }
                     items.reverse();
@@ -1115,37 +1122,37 @@ impl<'a> Machine<'a> {
                     let value = self.pop();
                     match value {
                         Value::Pair(left, right) => {
-                            self.push(if second { *right } else { *left });
+                            self.push(if *second { *right } else { *left });
                         }
                         other => {
                             return Err(type_error(
-                                span,
+                                *span,
                                 format!("cannot read a field of {}", other.type_name()),
                             ));
                         }
                     }
                 }
                 Op::PromiseCall { method, argc, span } => {
-                    let args = self.pop_args(argc);
+                    let args = self.pop_args(*argc);
                     let receiver = self.pop();
                     let name = match &receiver {
                         Value::Struct { name, .. } => name.clone(),
                         other => {
                             return Err(type_error(
-                                span,
+                                *span,
                                 format!("cannot call `{method}` on {}", other.type_name()),
                             ));
                         }
                     };
-                    let Some(func) = witness(self.fulfills, &name, &method) else {
+                    let Some(func) = witness(self.fulfills, &name, method) else {
                         return Err(type_error(
-                            span,
+                            *span,
                             format!("unknown method `{method}` on {name}"),
                         ));
                     };
                     let mut all = vec![receiver];
                     all.extend(args);
-                    self.push_func(func as usize, all, span)?;
+                    self.push_func(func as usize, all, *span)?;
                 }
                 Op::PushSubject => {
                     let value = self.pop();
@@ -1156,30 +1163,30 @@ impl<'a> Machine<'a> {
                 }
                 Op::MatchArm { pattern, to } => {
                     let subject = self.subjects.last().expect("match subject").clone();
-                    match self.match_pattern(&pattern, &subject) {
+                    match self.match_pattern(pattern, &subject) {
                         Some(bindings) => {
                             for (place, bound) in bindings {
                                 self.set_place(place, bound);
                             }
                         }
-                        None => self.jump(to),
+                        None => self.jump(*to),
                     }
                 }
-                Op::Fail(error) => return Err(error),
+                Op::Fail(error) => return Err(error.clone()),
                 Op::ForOpen { span } => {
                     let value = self.pop();
-                    self.iters.push(self.open_iter(value, span)?);
+                    self.iters.push(self.open_iter(value, *span)?);
                 }
                 Op::ForNext { place, to } => {
-                    if !self.iter_next(place)? {
-                        self.jump(to);
+                    if !self.iter_next(*place)? {
+                        self.jump(*to);
                     }
                 }
                 Op::ForStop => {
                     self.iters.pop();
                 }
                 Op::AssignPath { place, steps, span } => {
-                    self.assign_path(place, &steps, span)?;
+                    self.assign_path(*place, steps, *span)?;
                 }
             }
         }
@@ -1192,7 +1199,7 @@ impl<'a> Machine<'a> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         self.guard_depth(span)?;
-        if std::env::var_os("JTMINUS_TRACE").is_some() {
+        if self.trace {
             eprintln!("trace {}", self.functions[index].name);
         }
         let local_count = self.functions[index].local_count as usize;

@@ -476,6 +476,17 @@ fn http_exchange(port: u16, request: &str) -> String {
 }
 
 #[test]
+fn bench_prints_bytecode_and_tree_times() {
+    let output = jtminus(&["bench"], None);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("case bytecode_ms tree_ms"), "{stdout}");
+    assert!(stdout.contains("fib "), "{stdout}");
+    assert!(stdout.contains("loop "), "{stdout}");
+    assert!(stdout.contains("lists "), "{stdout}");
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

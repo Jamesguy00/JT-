@@ -521,9 +521,8 @@ impl Session {
         Self::with_output(Output::Capture(Vec::new()))
     }
 
-    /// Tree-walk session used to check the bytecode VM.
-    #[cfg(test)]
-    pub(crate) fn with_tree() -> Self {
+    /// Tree-walk session. The bytecode VM is the default; this is the reference.
+    pub fn with_tree() -> Self {
         let mut session = Self::new();
         session.vm = false;
         session

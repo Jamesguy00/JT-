@@ -33,6 +33,7 @@ fn main() -> ExitCode {
         Some("doc") => doc_command(args.next(), args.next()),
         Some("debug") => debug_command(args.next(), args.collect()),
         Some("playground") => playground::serve(args.next(), args.next()),
+        Some("bench") => bench_command(args.next()),
         Some("--version") | Some("-V") | Some("version") => version_command(),
         Some("update") => update_command(),
         Some("uninstall") => uninstall_command(),
@@ -140,6 +141,7 @@ fn usage() {
     eprintln!("       jtminus doc <file.jtm>");
     eprintln!("       jtminus debug <file.jtm>");
     eprintln!("       jtminus playground [port]");
+    eprintln!("       jtminus bench");
     eprintln!("       jtminus new <name>");
     eprintln!("       jtminus add <path>");
     eprintln!("       jtminus build");
@@ -346,6 +348,55 @@ fn debug_command(path: Option<String>, rest: Vec<String>) -> ExitCode {
         rest
     };
     run_file(&path, args)
+}
+
+fn bench_command(extra: Option<String>) -> ExitCode {
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let cases = [
+        (
+            "fib",
+            "task fib (n).\n  ask n <= 1.\n    n\n  else.\n    fib(n - 1) + fib(n - 2)\n  .ask\n.fib\nshow fib(24).\n",
+        ),
+        (
+            "loop",
+            "hold n = 0.\nhold i = 0.\nrepeat while i < 200000.\n  redo n = n + 1.\n  redo i = i + 1.\n.repeat\nshow n.\n",
+        ),
+        (
+            "lists",
+            "hold items = list[].\nhold i = 0.\nrepeat while i < 20000.\n  push(items, i).\n  redo i = i + 1.\n.repeat\nshow len(items).\n",
+        ),
+    ];
+    println!("case bytecode_ms tree_ms");
+    for (name, source) in cases {
+        let bytecode = time_source(source, false);
+        let tree = time_source(source, true);
+        match (bytecode, tree) {
+            (Ok(bytecode_ms), Ok(tree_ms)) => {
+                println!("{name} {bytecode_ms:.1} {tree_ms:.1}");
+            }
+            (Err(error), _) | (_, Err(error)) => {
+                eprintln!("error: benchmark {name} failed: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn time_source(source: &str, tree: bool) -> Result<f64, String> {
+    let mut session = if tree {
+        Session::with_tree()
+    } else {
+        Session::new()
+    };
+    let start = std::time::Instant::now();
+    session
+        .eval(source)
+        .map_err(|error| error.render("bench", source))?;
+    Ok(start.elapsed().as_secs_f64() * 1000.0)
 }
 
 fn lsp_command(extra: Option<String>) -> ExitCode {

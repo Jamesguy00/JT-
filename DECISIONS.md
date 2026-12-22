@@ -45,3 +45,7 @@ Library names are English verbs, the same style as `split`, `join`, and `read`. 
 ## Tooling
 
 A project is a directory with `jt.pkg`. Packages are local paths, not a registry. `jtminus lint` reports an unused `hold` as a warning and exits with status 1. Documentation is the `note` lines immediately above a task. Debugging prints a call trace. The playground listens only on `127.0.0.1`.
+
+## Execution
+
+Programs run on the bytecode VM. The tree walk stays as the reference. A JIT and native code are not part of this stage: the language is still changing, and both engines must keep the same results and the same 64-frame limit. Values stay copied. `docs/PERFORMANCE.md` records the comparison. The Wasm build is `wasm32-wasip1`.
