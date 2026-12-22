@@ -5,6 +5,7 @@ use crate::span::{LineMap, Span};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     Error,
+    Warning,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,19 +16,79 @@ pub struct Diagnostic {
     /// One concrete change that would fix the error. The message stays the
     /// reason; this line tells a new reader what to try next.
     pub help: String,
+    /// Stable catalog id, such as `E0101`. `jtminus explain` prints it.
+    pub code: &'static str,
 }
 
 impl Diagnostic {
     pub fn error(span: Span, message: impl Into<String>) -> Self {
         let message = message.into();
         let help = hint(&message);
+        let code = code_for(&message);
         Self {
             severity: Severity::Error,
             span,
             message,
             help,
+            code,
         }
     }
+
+    pub fn warning(span: Span, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self {
+            severity: Severity::Warning,
+            span,
+            message,
+            help: "Use the name, or remove the binding.".to_string(),
+            code: "W0001",
+        }
+    }
+}
+
+/// Catalog id for a diagnostic message.
+pub fn code_for(message: &str) -> &'static str {
+    if message.starts_with("expected") || message.contains("unterminated") {
+        "E0001"
+    } else if message.starts_with("undefined variable") {
+        "E0101"
+    } else if message.starts_with("type error") {
+        "E0201"
+    } else if message.contains("division by zero") {
+        "E0301"
+    } else if message.contains("overflow") {
+        "E0302"
+    } else if message.contains("index") {
+        "E0303"
+    } else if message.starts_with("could not read") || message.contains("import cycle") {
+        "E0401"
+    } else if message.contains("never used") {
+        "W0001"
+    } else {
+        "E0900"
+    }
+}
+
+/// A longer explanation for one catalog id.
+pub fn explain(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "E0001" => {
+            "E0001 is a syntax error. A sentence ends with `.`, and a block ends with `.name`. Check the highlighted token, then the token just before it."
+        }
+        "E0101" => {
+            "E0101 means the name is not in scope. Declare it with `hold`, or open the file that shares it. Spelling matters."
+        }
+        "E0201" => {
+            "E0201 is a type error. The value's type does not match the type this place needs. Change the value, or change the annotation."
+        }
+        "E0301" => "E0301 is division by zero. The right side of `/` or `%` must not be 0.",
+        "E0302" => "E0302 is integer overflow. A `whole` stays inside 64 bits. Use a smaller number, or split the work.",
+        "E0303" => "E0303 is an index error. The index must be inside the list, the text, or the bytes.",
+        "E0401" => "E0401 means a file could not be opened. Check the path, and check that two files do not open each other.",
+        "W0001" => "W0001 means a `hold` name is never used. Use the name, or remove the binding.",
+        "E0900" => "E0900 is an error that does not have a more specific code yet. Read the message and the help line.",
+        _ => return None,
+    })
 }
 
 /// A fix sentence for a diagnostic message. The message text itself stays stable.
@@ -346,9 +407,12 @@ pub fn render(filename: &str, source: &str, diagnostics: &[Diagnostic]) -> Strin
         let text = map.line_text(source, line);
         let label = match diagnostic.severity {
             Severity::Error => "error",
+            Severity::Warning => "warning",
         };
         out.push_str(label);
-        out.push_str(": ");
+        out.push('[');
+        out.push_str(diagnostic.code);
+        out.push_str("]: ");
         out.push_str(&diagnostic.message);
         out.push('\n');
         out.push_str(&format!("  --> {filename}:{line}:{column}\n"));
@@ -391,7 +455,7 @@ mod tests {
                 "undefined variable `nope`",
             )],
         );
-        assert!(rendered.contains("error: undefined variable `nope`"));
+        assert!(rendered.contains("error[E0101]: undefined variable `nope`"));
         assert!(rendered.contains("--> bad.jtm:2:6"));
         assert!(rendered.contains("^^^^"));
         assert!(rendered.contains("show nope."));

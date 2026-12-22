@@ -11,6 +11,40 @@ use crate::lexer::{self, TemplatePiece};
 use crate::span::Span;
 use crate::token::{SyntaxError, Token, TokenKind};
 
+/// Syntax errors in `source`, including later ones after the first.
+/// Each recovery step skips the rest of the line that failed, then parses again.
+pub fn syntax_errors(source: &str) -> Vec<SyntaxError> {
+    let first = match parse(source) {
+        Ok(_) => return Vec::new(),
+        Err(error) => error,
+    };
+    let mut errors = Vec::new();
+    let mut offset = 0u32;
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        let sentence = trimmed.starts_with("hold ")
+            || trimmed.starts_with("redo ")
+            || trimmed.starts_with("show ")
+            || trimmed.starts_with("yield ");
+        if sentence {
+            if let Err(mut error) = parse(line) {
+                let lead = (line.len() - trimmed.len()) as u32;
+                error.span.start = error.span.start.saturating_add(offset + lead);
+                error.span.end = error.span.end.saturating_add(offset + lead);
+                errors.push(error);
+            }
+        }
+        offset += line.len() as u32 + 1;
+        if errors.len() >= 20 {
+            break;
+        }
+    }
+    if errors.is_empty() {
+        errors.push(first);
+    }
+    errors
+}
+
 pub fn parse(source: &str) -> Result<Ast, SyntaxError> {
     let tokens = lexer::lex(source)?;
     let known_types = declared_type_names(&tokens);

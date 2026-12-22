@@ -23,6 +23,7 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Standard library. Strings, lists, tables, sets, bytes, files, paths, arguments, standard input, processes, logging, tests, patterns, CSV, encodings, SHA-256, and gzip. `examples/tool.jtm` reads arguments and standard input, walks files, logs, and has tests. `examples/library.jtm` prints a short tour.
 - [x] Tooling. `jtminus new` creates a project, `jtminus add` records a local package, `open` loads that package, `jtminus build`, `fmt`, `lint`, `test`, and `doc` cover the edit loop, `jtminus debug` traces calls, `jtminus playground` runs a program in the browser, and `editors/vscode` starts the language server for completion and go to definition.
 - [x] Performance. `jtminus bench` runs in CI, the bytecode VM no longer copies each instruction, values stay copied, the execution choice is the bytecode VM rather than a JIT or native code, and the interpreter builds for `wasm32-wasip1`. `docs/PERFORMANCE.md` records the comparison.
+- [x] Learner experience. Errors carry codes, `jtminus explain` prints the catalog, a file can report more than one error, unused bindings are warnings, `JTMINUS_BEGINNER` adds the explanation, and `docs/BOOK.md`, `docs/REFERENCE.md`, `docs/GALLERY.md`, `docs/PROJECTS.md`, `docs/MIGRATION.md`, and `exercises/` are in the tree.
 
 That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, and an installer. The JT- compiler itself is still the Rust code in this repository. macOS builds are not signed or notarized.
 
@@ -30,10 +31,9 @@ That is a typed language with files, strings, maps, tests, formatting, a bytecod
 
 Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`. Decisions that the language leaves open are recorded in `DECISIONS.md`.
 
-1. **Phase 5. Learner experience.** Error codes, `jtminus explain`, warnings, a beginner mode, The JT- Book, a language reference, examples, exercises, and guided projects.
-2. **Phase 6. Apps.** JSON, TCP, TLS, HTTP, a web framework, WebSockets, an AI API client, SQLite, and a sample chat app.
-3. **Phase 7. Self-host.** A JT- lexer, parser, checker, compiler, and VM, checked against the Rust engine, then a bootstrap whose output matches.
-4. **Phase 8. Ecosystem and 1.0.** Semver, a changelog, the spec, docs, license, contribution guide, and CI on Linux, macOS, and Windows.
+1. **Phase 6. Apps.** JSON, TCP, TLS, HTTP, a web framework, WebSockets, an AI API client, SQLite, and a sample chat app.
+2. **Phase 7. Self-host.** A JT- lexer, parser, checker, compiler, and VM, checked against the Rust engine, then a bootstrap whose output matches.
+3. **Phase 8. Ecosystem and 1.0.** Semver, a changelog, the spec, docs, license, contribution guide, and CI on Linux, macOS, and Windows.
 
 ## Design decisions
 

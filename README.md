@@ -94,12 +94,11 @@ The one-line installer and Homebrew download assets from a GitHub Release. Those
 
 These are the gaps between this implementation and a language you would reach for the way you reach for Python or Rust. The order is the build order.
 
-1. **Phase 5. Learner experience.** Error codes, The JT- Book, a reference, and exercises.
-2. **Phase 6. Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
-3. **Phase 7. Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
-4. **Phase 8. A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
+1. **Phase 6. Apps.** JSON, HTTP, and a sample chat service that streams replies from a hosted model API.
+2. **Phase 7. Self-host the JT- compiler.** `examples/tiny.jtm` is a language that JT- runs. The compiler and virtual machine in this repository are still the Rust crates.
+3. **Phase 8. A 1.0 release** with a stability promise, docs, and CI on macOS, Linux, and Windows.
 
-The next piece of work is the learner experience in `ROADMAP.md`.
+The next piece of work is apps in `ROADMAP.md`. Start with `docs/BOOK.md`.
 
 ## A first program
 

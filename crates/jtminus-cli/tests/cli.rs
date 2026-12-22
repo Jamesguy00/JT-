@@ -487,6 +487,40 @@ fn bench_prints_bytecode_and_tree_times() {
 }
 
 #[test]
+fn explain_and_beginner_mode_and_exercises() {
+    let explained = jtminus(&["explain", "E0101"], None);
+    assert!(explained.status.success(), "{}", text(&explained.stderr));
+    assert!(text(&explained.stdout).contains("E0101"));
+
+    let path = std::env::temp_dir().join("jtminus-two-syntax.jtm");
+    fs::write(&path, "hold n =\nhold m =\n").unwrap();
+    let checked = jtminus(&["check", path.to_str().unwrap()], None);
+    assert_eq!(checked.status.code(), Some(1));
+    let stderr = text(&checked.stderr);
+    assert!(stderr.contains("E0001"), "{stderr}");
+    assert!(stderr.matches("error[").count() >= 2, "{stderr}");
+
+    let mut beginner = Command::new(env!("CARGO_BIN_EXE_jtminus"));
+    let bad = std::env::temp_dir().join("jtminus-beginner.jtm");
+    fs::write(&bad, "show missing.\n").unwrap();
+    let output = beginner
+        .env("JTMINUS_BEGINNER", "1")
+        .args(["check", bad.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        text(&output.stderr).contains("E0101 means"),
+        "{}",
+        text(&output.stderr)
+    );
+
+    let hello = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exercises/hello.jtm");
+    let tested = jtminus(&["test", hello.to_str().unwrap()], None);
+    assert!(tested.status.success(), "{}", text(&tested.stderr));
+    assert!(text(&tested.stdout).contains("1 passed"));
+}
+
+#[test]
 fn rejects_unknown_arguments() {
     let output = jtminus(&["nope"], None);
     assert_eq!(output.status.code(), Some(2));

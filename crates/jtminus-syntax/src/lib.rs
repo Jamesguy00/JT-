@@ -11,9 +11,9 @@ mod span;
 mod token;
 
 pub use ast::*;
-pub use diag::{render, Diagnostic, Severity};
+pub use diag::{explain, render, Diagnostic, Severity};
 pub use format::format_source;
 pub use lexer::lex;
-pub use parser::parse;
+pub use parser::{parse, syntax_errors};
 pub use span::{LineMap, Span};
 pub use token::{SyntaxError, Token, TokenKind};

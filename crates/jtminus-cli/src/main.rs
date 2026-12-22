@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         Some("debug") => debug_command(args.next(), args.collect()),
         Some("playground") => playground::serve(args.next(), args.next()),
         Some("bench") => bench_command(args.next()),
+        Some("explain") => explain_command(args.next(), args.next()),
         Some("--version") | Some("-V") | Some("version") => version_command(),
         Some("update") => update_command(),
         Some("uninstall") => uninstall_command(),
@@ -142,6 +143,7 @@ fn usage() {
     eprintln!("       jtminus debug <file.jtm>");
     eprintln!("       jtminus playground [port]");
     eprintln!("       jtminus bench");
+    eprintln!("       jtminus explain <code>");
     eprintln!("       jtminus new <name>");
     eprintln!("       jtminus add <path>");
     eprintln!("       jtminus build");
@@ -251,26 +253,31 @@ fn lint_command(path: Option<String>, extra: Option<String>) -> ExitCode {
     let Ok(source) = fs::read_to_string(&path) else {
         return ExitCode::from(1);
     };
-    let mut warned = false;
-    for (index, line) in source.lines().enumerate() {
+    let mut warnings = Vec::new();
+    let mut offset = 0u32;
+    for line in source.lines() {
         let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("hold ") else {
-            continue;
-        };
-        let name = rest.split([' ', ':', '=']).next().unwrap_or("").trim();
-        if name.is_empty() || name == "_" {
-            continue;
+        if let Some(rest) = trimmed.strip_prefix("hold ") {
+            let name = rest.split([' ', ':', '=']).next().unwrap_or("").trim();
+            if !name.is_empty() && name != "_" {
+                let uses = source
+                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .filter(|word| *word == name)
+                    .count();
+                if uses <= 1 {
+                    let start = offset + line.find(name).unwrap_or(0) as u32;
+                    warnings.push(Diagnostic::warning(
+                        jtminus_syntax::Span::new(start, start + name.len() as u32),
+                        format!("`{name}` is never used"),
+                    ));
+                }
+            }
         }
-        let uses = source
-            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-            .filter(|word| *word == name)
-            .count();
-        if uses <= 1 {
-            warned = true;
-            eprintln!("warning: `{name}` is never used");
-            eprintln!("  --> {path}:{}:1", index + 1);
-            eprintln!("  = help: Use `{name}`, or remove the binding.");
-        }
+        offset += line.len() as u32 + 1;
+    }
+    let warned = !warnings.is_empty();
+    if warned {
+        eprint!("{}", render(&path, &source, &warnings));
     }
     if warned {
         ExitCode::from(1)
@@ -397,6 +404,50 @@ fn time_source(source: &str, tree: bool) -> Result<f64, String> {
         .eval(source)
         .map_err(|error| error.render("bench", source))?;
     Ok(start.elapsed().as_secs_f64() * 1000.0)
+}
+
+fn explain_command(code: Option<String>, extra: Option<String>) -> ExitCode {
+    let Some(code) = code else {
+        usage();
+        return ExitCode::from(2);
+    };
+    if extra.is_some() {
+        usage();
+        return ExitCode::from(2);
+    }
+    match jtminus_syntax::explain(&code) {
+        Some(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("error: unknown code `{code}`");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn beginner() -> bool {
+    env::var_os("JTMINUS_BEGINNER").is_some()
+}
+
+fn explain_codes(rendered: &str) {
+    if !beginner() {
+        return;
+    }
+    let mut seen = Vec::new();
+    for part in rendered.split("error[").skip(1) {
+        let Some(code) = part.split(']').next() else {
+            continue;
+        };
+        if seen.iter().any(|found| found == code) {
+            continue;
+        }
+        seen.push(code.to_string());
+        if let Some(text) = jtminus_syntax::explain(code) {
+            eprintln!("{text}");
+        }
+    }
 }
 
 fn lsp_command(extra: Option<String>) -> ExitCode {
@@ -535,7 +586,9 @@ fn check_file(path: &str) -> ExitCode {
     match session.check_file(std::path::Path::new(path)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprint!("{}", error.render(path, &source));
+            let rendered = error.render(path, &source);
+            eprint!("{rendered}");
+            explain_codes(&rendered);
             ExitCode::from(1)
         }
     }
@@ -560,7 +613,9 @@ fn run_file(path: &str, args: Vec<String>) -> ExitCode {
                     return ExitCode::from(code);
                 }
             }
-            eprint!("{}", error.render(path, &source));
+            let rendered = error.render(path, &source);
+            eprint!("{rendered}");
+            explain_codes(&rendered);
             ExitCode::from(1)
         }
     }

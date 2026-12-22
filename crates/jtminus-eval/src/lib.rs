@@ -786,9 +786,21 @@ impl Session {
     }
 
     fn analyze(&mut self, source: &str, dir: &Path, execute: bool) -> Result<Value, EvalError> {
-        let ast = parse(source).map_err(|error| {
-            EvalError::Diagnostics(vec![Diagnostic::error(error.span, error.message)])
-        })?;
+        let ast = match parse(source) {
+            Ok(ast) => ast,
+            Err(error) => {
+                let mut found = jtminus_syntax::syntax_errors(source);
+                if found.is_empty() {
+                    found.push(error);
+                }
+                return Err(EvalError::Diagnostics(
+                    found
+                        .into_iter()
+                        .map(|error| Diagnostic::error(error.span, error.message))
+                        .collect(),
+                ));
+            }
+        };
         let baseline = self.names.clone();
         let mut allow: HashMap<String, Extern> = HashMap::new();
         for import in &ast.imports {

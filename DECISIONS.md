@@ -48,4 +48,6 @@ A project is a directory with `jt.pkg`. Packages are local paths, not a registry
 
 ## Execution
 
+Error codes are stable catalog ids. `jtminus explain` prints one. Beginner mode is the environment variable `JTMINUS_BEGINNER`, so ordinary output stays short. A syntax check also tries each `hold`, `redo`, `show`, and `yield` line on its own, so one file can show several of those mistakes.
+
 Programs run on the bytecode VM. The tree walk stays as the reference. A JIT and native code are not part of this stage: the language is still changing, and both engines must keep the same results and the same 64-frame limit. Values stay copied. `docs/PERFORMANCE.md` records the comparison. The Wasm build is `wasm32-wasip1`.
