@@ -319,7 +319,7 @@ fn runs_the_tiny_language() {
 fn reports_version_update_and_uninstall() {
     let version = jtminus(&["--version"], None);
     assert!(version.status.success(), "{}", text(&version.stderr));
-    assert_eq!(text(&version.stdout), "jtminus 0.1.0\n");
+    assert_eq!(text(&version.stdout), "jtminus 1.0.0\n");
 
     let mut update = Command::new(env!("CARGO_BIN_EXE_jtminus"));
     let update = update

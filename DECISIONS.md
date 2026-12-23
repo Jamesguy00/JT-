@@ -56,6 +56,10 @@ JSON is text. `to_json` writes a value and `json_get` reads a dotted path. Netwo
 
 Programs run on the bytecode VM. The tree walk stays as the reference. A JIT and native code are not part of this stage: the language is still changing, and both engines must keep the same results and the same 64-frame limit. Values stay copied. `docs/PERFORMANCE.md` records the comparison. The Wasm build is `wasm32-wasip1`.
 
+## 1.0
+
+On 23 December 2026 the language version became 1.0.0. Versions follow Semantic Versioning. A program that runs on 1.0.0 keeps the same result on every later 1.x release. New syntax, new calls, and new commands may land in 1.x when existing programs keep working. A breaking change waits for 2.0.0. The Rust bytecode VM stays the reference engine. `CHANGELOG.md` is the release record. `CONTRIBUTING.md` is the change guide. `LICENSE` is MIT.
+
 ## Self-host
 
 The Rust bytecode VM stays the reference engine. `examples/selfhost.jtm` is a compiler written in JT- for the subset that file uses: tasks, `hold`, `redo`, `show`, `yield`, `ask`, `repeat`, `each`, lists, text, forms, `pick`, and the calls it names. `jtminus run examples/selfhost.jtm -- arithmetic.jtm` runs that file on the JT- VM. The CLI test compares the printed result with the Rust engine. A bootstrap runs `examples/selfhost.jtm` on its own source and must print `42` twice. The self-hosted compiler does not replace the Rust engine for the full language, the standard library, or tooling.

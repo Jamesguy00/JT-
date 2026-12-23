@@ -2,6 +2,8 @@
 
 This document matches the language implemented by the tests and the `jtminus` binary. The surface spelling is Seal, chosen on 17 December 2026. `README.md` states the language goal, and `ROADMAP.md` lists what is done and what is still to build.
 
+JT- 1.0 is the language in this document. A program that runs on 1.0.0 keeps the same result on every later 1.x release. A change that would alter that result waits for 2.0.0. `CHANGELOG.md` records each release. `jtminus --version` prints the version.
+
 ## Source
 
 A program is a sequence of top-level tasks, forms, choices, and `open` items, then sentences. A sentence is a statement or a value. Files use the `.jtm` extension and UTF-8.

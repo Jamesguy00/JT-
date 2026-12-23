@@ -13,7 +13,7 @@
 class Jtminus < Formula
   desc "JT- programming language"
   homepage "https://github.com/Jamesguy00/JT-"
-  version "0.1.0"
+  version "1.0.0"
 
   on_macos do
     on_arm do

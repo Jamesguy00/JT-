@@ -36,7 +36,7 @@ Check the installed build:
 jtminus --version
 ```
 
-The installer downloads a release binary for macOS arm64, macOS x86_64, Linux x86_64, or Linux arm64, checks `SHA256SUMS`, and copies `jtminus` to `/usr/local/bin` when that directory is writable. Otherwise it uses `~/.local/bin` and prints the `export PATH=...` line to add. Pin a release with `JTMINUS_TAG=v0.4.0`. Install again, or run `jtminus update`, to move to a newer release.
+The installer downloads a release binary for macOS arm64, macOS x86_64, Linux x86_64, or Linux arm64, checks `SHA256SUMS`, and copies `jtminus` to `/usr/local/bin` when that directory is writable. Otherwise it uses `~/.local/bin` and prints the `export PATH=...` line to add. Pin a release with `JTMINUS_TAG=v1.0.0`. Install again, or run `jtminus update`, to move to a newer release.
 
 ```bash
 jtminus update
@@ -66,7 +66,7 @@ cargo install --path crates/jtminus-cli
 
 That builds the `jtminus` binary and installs it with Cargo. Use it on a machine that has no published build, or before the first release tag exists.
 
-The one-line installer and Homebrew download assets from a GitHub Release. Those assets exist after this branch is on `main` and a version tag such as `v0.4.0` has been pushed. The tag starts `.github/workflows/release.yml`, which builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64, uploads the tarballs and `SHA256SUMS`, and records the checksums in `Formula/jtminus.rb` on `main`. `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` on Linux, macOS, and Windows. This repository is MIT licensed. See `LICENSE`.
+The one-line installer and Homebrew download assets from a GitHub Release. Those assets exist after this branch is on `main` and a version tag such as `v1.0.0` has been pushed. The tag starts `.github/workflows/release.yml`, which builds macOS arm64, macOS x86_64, Linux x86_64, Linux arm64, and Windows x86_64, uploads the tarballs and `SHA256SUMS`, and records the checksums in `Formula/jtminus.rb` on `main`. `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` on Linux, macOS, and Windows. This repository is MIT licensed. See `LICENSE`. `CHANGELOG.md` records releases. `CONTRIBUTING.md` is the change guide. A program that runs on 1.0.0 keeps the same result on every later 1.x release.
 
 `SPEC.md` describes what runs today. `ROADMAP.md` lists what is done and what is still to build.
 

@@ -26,14 +26,13 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Learner experience. Errors carry codes, `jtminus explain` prints the catalog, a file can report more than one error, unused bindings are warnings, `JTMINUS_BEGINNER` adds the explanation, and `docs/BOOK.md`, `docs/REFERENCE.md`, `docs/GALLERY.md`, `docs/PROJECTS.md`, `docs/MIGRATION.md`, and `exercises/` are in the tree.
 - [x] Apps. JSON, TCP, TLS, HTTP, streaming, WebSockets, SQLite, Postgres, a hosted-model client, and `examples/chat.jtm`. The graphical interface is a served page. `Dockerfile` builds the interpreter.
 - [x] Self-host. `examples/selfhost.jtm` lexes, parses, checks, compiles, and runs a JT- subset. The CLI compares that compiler with the Rust engine on `arithmetic.jtm`, `fibonacci.jtm`, `loops.jtm`, and `arrays.jtm`. Running the compiler on its own source prints `42` twice, and a second run prints the same text. The Rust bytecode VM stays the reference engine.
+- [x] Ecosystem and 1.0. The version is 1.0.0. `CHANGELOG.md` records the release and the stability promise. `SPEC.md` describes the language. `CONTRIBUTING.md` is the change guide. `LICENSE` is MIT. CI checks Linux, macOS, and Windows.
 
-That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, a compiler written in JT-, and an installer. macOS builds are not signed or notarized.
+That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, a compiler written in JT-, and a 1.0 stability promise. macOS builds are not signed or notarized.
 
 ## Still to build
 
-Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`. Decisions that the language leaves open are recorded in `DECISIONS.md`.
-
-1. **Phase 8. Ecosystem and 1.0.** Semver, a changelog, the spec, docs, license, contribution guide, and CI on Linux, macOS, and Windows.
+The 1.0 language is in this repository. Later work can add a signed macOS build, a native window toolkit, and a compiler that covers the full language. Those are outside 1.0.
 
 ## Design decisions
 

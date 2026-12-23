@@ -1,6 +1,6 @@
 # Language reference
 
-`SPEC.md` is the full description of what runs. This page is the short map.
+`SPEC.md` is the full description of what runs. This page is the short map. The version is 1.0.0. `CHANGELOG.md` records the stability promise.
 
 ## Sentences
 
