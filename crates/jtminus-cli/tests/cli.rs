@@ -35,6 +35,22 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn selfhost_matches_the_rust_engine() {
+    let compiler = example("selfhost.jtm");
+    for name in ["arithmetic.jtm", "fibonacci.jtm", "loops.jtm", "arrays.jtm"] {
+        let rust = jtminus(&["run", example(name).to_str().unwrap()], None);
+        let hosted = jtminus(&["run", compiler.to_str().unwrap(), "--", name], None);
+        assert!(rust.status.success(), "{}", text(&rust.stderr));
+        assert!(hosted.status.success(), "{}", text(&hosted.stderr));
+        assert_eq!(
+            text(&hosted.stdout).trim_end(),
+            text(&rust.stdout).trim_end(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn runs_arithmetic_and_fibonacci() {
     let arithmetic = jtminus(&["run", example("arithmetic.jtm").to_str().unwrap()], None);
     assert!(arithmetic.status.success());

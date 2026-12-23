@@ -205,7 +205,7 @@ impl Vm<'_> {
                 return Err(Early::Return(Value::Enum {
                     name: "Result".to_string(),
                     variant: "Err".to_string(),
-                    fields: vec![value],
+                    fields: (vec![value]).into(),
                 }));
             }
             StmtKind::Expr(expr) => {
@@ -243,7 +243,7 @@ impl Vm<'_> {
             }
             Value::Str(text) => {
                 for ch in text.chars() {
-                    self.set_place(place, Value::Str(ch.to_string()));
+                    self.set_place(place, Value::Str((ch.to_string()).into()));
                     if self.loop_body(which, body)? {
                         break;
                     }
@@ -317,13 +317,13 @@ impl Vm<'_> {
             ExprKind::Int(value) => Ok(Value::Int(value)),
             ExprKind::Float(bits) => Ok(Value::Float(bits)),
             ExprKind::Bool(value) => Ok(Value::Bool(value)),
-            ExprKind::Str(value) => Ok(Value::Str(value)),
+            ExprKind::Str(value) => Ok(Value::Str((value).into())),
             ExprKind::Array(exprs) => {
                 let mut items = Vec::with_capacity(exprs.len());
                 for expr in exprs {
                     items.push(self.eval(which, expr)?);
                 }
-                Ok(Value::Array(items))
+                Ok(Value::Array((items).into()))
             }
             ExprKind::Place(place) => Ok(self.get_place(place)),
             ExprKind::Unary { op, expr } => {
@@ -411,7 +411,7 @@ impl Vm<'_> {
                 for (key, value) in pairs {
                     built.push((self.eval(which, key)?, self.eval(which, value)?));
                 }
-                Ok(Value::Map(merge_pairs(built)))
+                Ok(Value::Map((merge_pairs(built)).into()))
             }
             ExprKind::Pair(left, right) => {
                 let left = self.eval(which, left)?;
@@ -468,7 +468,7 @@ impl Vm<'_> {
                 }
             }
         }
-        Ok(Value::Str(rendered))
+        Ok(Value::Str((rendered).into()))
     }
 
     fn eval_binary(
@@ -634,7 +634,7 @@ impl Vm<'_> {
         }
         match (op, left, right) {
             (BinaryOp::Add, Value::Str(left), Value::Str(right)) => {
-                Ok(Value::Str(format!("{left}{right}")))
+                Ok(Value::Str(format!("{left}{right}").into()))
             }
             (BinaryOp::Lt, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left < right)),
             (BinaryOp::LtEq, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left <= right)),
@@ -757,7 +757,7 @@ impl Vm<'_> {
                 let len = text.chars().count();
                 let slot = offset(index, len, false, span)?;
                 let ch = text.chars().nth(slot).ok_or_else(|| index_oob(span))?;
-                Ok(Value::Str(ch.to_string()))
+                Ok(Value::Str((ch.to_string()).into()))
             }
             other => Err(type_error(
                 span,
@@ -776,7 +776,7 @@ impl Vm<'_> {
         match container {
             Value::Array(items) => {
                 let (start, end) = slice_bounds(start, end, items.len(), span)?;
-                Ok(Value::Array(items[start..end].to_vec()))
+                Ok(Value::Array((items[start..end].to_vec()).into()))
             }
             Value::Str(text) => {
                 let chars: Vec<char> = text.chars().collect();
@@ -858,10 +858,10 @@ impl Vm<'_> {
                 };
                 let slot = offset(*index, items.len(), false, span)?;
                 if rest.is_empty() {
-                    items[slot] = value;
+                    items.make_mut()[slot] = value;
                     Ok(())
                 } else {
-                    self.write_path(&mut items[slot], rest, value, span)
+                    self.write_path(&mut items.make_mut()[slot], rest, value, span)
                 }
             }
             Step::Field(index) => {
@@ -874,7 +874,7 @@ impl Vm<'_> {
                         ));
                     }
                 };
-                let Some(field) = fields.get_mut(*index as usize) else {
+                let Some(field) = fields.make_mut().get_mut(*index as usize) else {
                     return Err(type_error(span, "unknown field"));
                 };
                 if rest.is_empty() {
@@ -940,7 +940,7 @@ impl Vm<'_> {
             },
             Builtin::Str => {
                 let value = values.first().cloned().unwrap_or(Value::Unit);
-                Ok(Value::Str(value.to_string()))
+                Ok(Value::Str((value.to_string()).into()))
             }
             Builtin::Int => self.to_int(values.first(), span),
             Builtin::Assert => match values.first() {
@@ -962,7 +962,7 @@ impl Vm<'_> {
             Builtin::Join => self.join_text(values.first(), values.get(1), span),
             Builtin::Contains => self.contains_text(values.first(), values.get(1), span),
             Builtin::Trim => self.trim_text(values.first(), span),
-            Builtin::MapNew => Ok(Value::Map(Vec::new())),
+            Builtin::MapNew => Ok(Value::Map((Vec::new()).into())),
             Builtin::Insert => self.insert_map(values.first(), values.get(1), values.get(2), span),
             Builtin::Get => self.get_map(values.first(), values.get(1), span),
             Builtin::Keys => self.keys_map(values.first(), span),
@@ -996,7 +996,7 @@ impl Vm<'_> {
                 )?;
                 match order {
                     Value::Int(order) if order < 0 => {
-                        items.swap(j, j - 1);
+                        items.make_mut().swap(j, j - 1);
                         j -= 1;
                     }
                     Value::Int(_) => break,
@@ -1036,13 +1036,15 @@ impl Vm<'_> {
             return Err(type_error(span, "split needs two strings").into());
         };
         let parts: Vec<Value> = if sep.is_empty() {
-            text.chars().map(|ch| Value::Str(ch.to_string())).collect()
+            text.chars()
+                .map(|ch| Value::Str((ch.to_string()).into()))
+                .collect()
         } else {
-            text.split(sep)
-                .map(|part| Value::Str(part.to_string()))
+            text.split(&**sep)
+                .map(|part| Value::Str(part.to_string().into()))
                 .collect()
         };
-        Ok(Value::Array(parts))
+        Ok(Value::Array(parts.into()))
     }
 
     fn join_text(
@@ -1064,7 +1066,7 @@ impl Vm<'_> {
             }
             text.push_str(part);
         }
-        Ok(Value::Str(text))
+        Ok(Value::Str((text).into()))
     }
 
     fn contains_text(
@@ -1076,14 +1078,14 @@ impl Vm<'_> {
         let (Some(Value::Str(text)), Some(Value::Str(part))) = (text, part) else {
             return Err(type_error(span, "contains needs two strings").into());
         };
-        Ok(Value::Bool(text.contains(part.as_str())))
+        Ok(Value::Bool(text.contains(&**part)))
     }
 
     fn trim_text(&self, text: Option<&Value>, span: Span) -> Result<Value, Early> {
         let Some(Value::Str(text)) = text else {
             return Err(type_error(span, "trim needs a string").into());
         };
-        Ok(Value::Str(text.trim().to_string()))
+        Ok(Value::Str((text.trim().to_string()).into()))
     }
 
     fn insert_map(
@@ -1097,7 +1099,7 @@ impl Vm<'_> {
             return Err(type_error(span, "insert needs a map, a key, and a value").into());
         };
         let mut pairs = pairs.clone();
-        if let Some((_, slot)) = pairs.iter_mut().find(|(found, _)| found == key) {
+        if let Some((_, slot)) = pairs.make_mut().iter_mut().find(|(found, _)| found == key) {
             *slot = value.clone();
         } else {
             pairs.push((key.clone(), value.clone()));
@@ -1118,12 +1120,12 @@ impl Vm<'_> {
             Some((_, value)) => Ok(Value::Enum {
                 name: "Option".to_string(),
                 variant: "Some".to_string(),
-                fields: vec![value.clone()],
+                fields: (vec![value.clone()]).into(),
             }),
             None => Ok(Value::Enum {
                 name: "Option".to_string(),
                 variant: "None".to_string(),
-                fields: Vec::new(),
+                fields: (Vec::new()).into(),
             }),
         }
     }
@@ -1145,19 +1147,19 @@ impl Vm<'_> {
         match std::fs::read_to_string(&path) {
             Ok(text) if as_lines => {
                 if text.is_empty() {
-                    return Ok(ok_result(Value::Array(Vec::new())));
+                    return Ok(ok_result(Value::Array((Vec::new()).into())));
                 }
                 let mut rows: Vec<Value> = text
                     .split('\n')
-                    .map(|line| Value::Str(line.to_string()))
+                    .map(|line| Value::Str((line.to_string()).into()))
                     .collect();
                 if text.ends_with('\n') {
                     rows.pop();
                 }
-                Ok(ok_result(Value::Array(rows)))
+                Ok(ok_result(Value::Array((rows).into())))
             }
-            Ok(text) => Ok(ok_result(Value::Str(text))),
-            Err(error) => Ok(err_result(Value::Str(error.to_string()))),
+            Ok(text) => Ok(ok_result(Value::Str((text).into()))),
+            Err(error) => Ok(err_result(Value::Str((error.to_string()).into()))),
         }
     }
 
@@ -1173,7 +1175,7 @@ impl Vm<'_> {
         let path = resolve_path(self.base, path);
         match std::fs::write(path, text) {
             Ok(()) => Ok(ok_result(Value::Unit)),
-            Err(error) => Ok(err_result(Value::Str(error.to_string()))),
+            Err(error) => Ok(err_result(Value::Str((error.to_string()).into()))),
         }
     }
 
@@ -1364,7 +1366,7 @@ impl Vm<'_> {
         }
         Ok(Value::Struct {
             name,
-            fields: values,
+            fields: (values).into(),
         })
     }
 
@@ -1403,7 +1405,7 @@ impl Vm<'_> {
         Ok(Value::Enum {
             name,
             variant,
-            fields,
+            fields: (fields).into(),
         })
     }
 
@@ -1714,7 +1716,7 @@ fn ok_result(value: Value) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Ok".to_string(),
-        fields: vec![value],
+        fields: (vec![value]).into(),
     }
 }
 
@@ -1722,7 +1724,7 @@ fn err_result(value: Value) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Err".to_string(),
-        fields: vec![value],
+        fields: (vec![value]).into(),
     }
 }
 

@@ -433,7 +433,7 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Const(index));
             }
             ExprKind::Str(value) => {
-                let index = self.constant(Value::Str(value));
+                let index = self.constant(Value::Str((value).into()));
                 self.emit(Op::Const(index));
             }
             ExprKind::Array(items) => {
@@ -492,12 +492,12 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Range { span });
             }
             ExprKind::Interp(parts) => {
-                let empty = self.constant(Value::Str(String::new()));
+                let empty = self.constant(Value::Str((String::new()).into()));
                 self.emit(Op::Const(empty));
                 for part in parts {
                     match part {
                         InterpPart::Text(text) => {
-                            let index = self.constant(Value::Str(text));
+                            let index = self.constant(Value::Str((text).into()));
                             self.emit(Op::AppendConst(index));
                         }
                         InterpPart::Expr(expr) => {
@@ -963,7 +963,7 @@ impl<'a> Machine<'a> {
                         pairs.push((key, value));
                     }
                     pairs.reverse();
-                    self.push(Value::Map(merge_pairs(pairs)));
+                    self.push(Value::Map((merge_pairs(pairs)).into()));
                 }
                 Op::CallMethod {
                     struct_index,
@@ -983,7 +983,7 @@ impl<'a> Machine<'a> {
                 }
                 Op::Array(count) => {
                     let items = self.pop_args(*count);
-                    self.push(Value::Array(items));
+                    self.push(Value::Array((items).into()));
                 }
                 Op::Index { span } => {
                     let index = self.pop();
@@ -1056,7 +1056,7 @@ impl<'a> Machine<'a> {
                     self.push(Value::Enum {
                         name,
                         variant,
-                        fields,
+                        fields: (fields).into(),
                     });
                 }
                 Op::Try { span } => match try_value(self.pop(), *span)? {
@@ -1097,7 +1097,7 @@ impl<'a> Machine<'a> {
                     let err = Value::Enum {
                         name: "Result".to_string(),
                         variant: "Err".to_string(),
-                        fields: vec![value],
+                        fields: (vec![value]).into(),
                     };
                     self.unwind();
                     if self.calls.len() <= self.nest {
@@ -1467,7 +1467,7 @@ impl<'a> Machine<'a> {
                     if *at >= chars.len() {
                         None
                     } else {
-                        let value = Value::Str(chars[*at].to_string());
+                        let value = Value::Str((chars[*at].to_string()).into());
                         *at += 1;
                         Some(value)
                     }
@@ -1685,7 +1685,7 @@ impl<'a> Machine<'a> {
             },
             Builtin::Str => {
                 let value = values.first().cloned().unwrap_or(Value::Unit);
-                Ok(Value::Str(value.to_string()))
+                Ok(Value::Str((value.to_string()).into()))
             }
             Builtin::Int => to_int(values.first(), span),
             Builtin::Assert => match values.first() {
@@ -1707,7 +1707,7 @@ impl<'a> Machine<'a> {
             Builtin::Join => join_text(values.first(), values.get(1), span),
             Builtin::Contains => contains_text(values.first(), values.get(1), span),
             Builtin::Trim => trim_text(values.first(), span),
-            Builtin::MapNew => Ok(Value::Map(Vec::new())),
+            Builtin::MapNew => Ok(Value::Map((Vec::new()).into())),
             Builtin::Insert => insert_map(values.first(), values.get(1), values.get(2), span),
             Builtin::Get => get_map(values.first(), values.get(1), span),
             Builtin::Keys => keys_map(values.first(), span),
@@ -1741,7 +1741,7 @@ impl<'a> Machine<'a> {
                 )?;
                 match order {
                     Value::Int(order) if order < 0 => {
-                        items.swap(j, j - 1);
+                        items.make_mut().swap(j, j - 1);
                         j -= 1;
                     }
                     Value::Int(_) => break,
@@ -1845,7 +1845,10 @@ impl<'a> Machine<'a> {
 
 fn open_plain(value: Value, span: Span) -> Result<Iter, RuntimeError> {
     match value {
-        Value::Array(items) => Ok(Iter::Array { items, at: 0 }),
+        Value::Array(items) => Ok(Iter::Array {
+            items: (items).to_vec(),
+            at: 0,
+        }),
         Value::Str(text) => Ok(Iter::Chars {
             chars: text.chars().collect(),
             at: 0,
@@ -1859,7 +1862,10 @@ fn open_plain(value: Value, span: Span) -> Result<Iter, RuntimeError> {
             keys: pairs.into_iter().map(|(key, _)| key).collect(),
             at: 0,
         }),
-        Value::Set(items) => Ok(Iter::Keys { keys: items, at: 0 }),
+        Value::Set(items) => Ok(Iter::Keys {
+            keys: (items).to_vec(),
+            at: 0,
+        }),
         other => Err(type_error(
             span,
             format!("cannot iterate over {}", other.type_name()),
@@ -1902,10 +1908,10 @@ fn write_path(
             };
             let slot = offset(*index, items.len(), false, span)?;
             if rest.is_empty() {
-                items[slot] = value;
+                items.make_mut()[slot] = value;
                 Ok(())
             } else {
-                write_path(&mut items[slot], rest, value, span)
+                write_path(&mut items.make_mut()[slot], rest, value, span)
             }
         }
         Step::Field(index) => {
@@ -1918,7 +1924,7 @@ fn write_path(
                     ));
                 }
             };
-            let Some(field) = fields.get_mut(*index as usize) else {
+            let Some(field) = fields.make_mut().get_mut(*index as usize) else {
                 return Err(type_error(span, "unknown field"));
             };
             if rest.is_empty() {
@@ -1942,7 +1948,7 @@ fn read_index(container: &Value, index: &Value, span: Span) -> Result<Value, Run
             let len = text.chars().count();
             let slot = offset(index, len, false, span)?;
             let ch = text.chars().nth(slot).ok_or_else(|| index_oob(span))?;
-            Ok(Value::Str(ch.to_string()))
+            Ok(Value::Str((ch.to_string()).into()))
         }
         other => Err(type_error(
             span,
@@ -1960,7 +1966,7 @@ fn read_slice(
     match container {
         Value::Array(items) => {
             let (start, end) = slice_bounds(start, end, items.len(), span)?;
-            Ok(Value::Array(items[start..end].to_vec()))
+            Ok(Value::Array((items[start..end].to_vec()).into()))
         }
         Value::Str(text) => {
             let chars: Vec<char> = text.chars().collect();
@@ -2010,7 +2016,7 @@ fn apply_binary(
     }
     match (op, left, right) {
         (BinaryOp::Add, Value::Str(left), Value::Str(right)) => {
-            Ok(Value::Str(format!("{left}{right}")))
+            Ok(Value::Str(format!("{left}{right}").into()))
         }
         (BinaryOp::Lt, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left < right)),
         (BinaryOp::LtEq, Value::Str(left), Value::Str(right)) => Ok(Value::Bool(left <= right)),
@@ -2182,13 +2188,15 @@ fn split_text(
         return Err(type_error(span, "split needs two strings"));
     };
     let parts: Vec<Value> = if sep.is_empty() {
-        text.chars().map(|ch| Value::Str(ch.to_string())).collect()
+        text.chars()
+            .map(|ch| Value::Str((ch.to_string()).into()))
+            .collect()
     } else {
-        text.split(sep)
-            .map(|part| Value::Str(part.to_string()))
+        text.split(&**sep)
+            .map(|part| Value::Str(part.to_string().into()))
             .collect()
     };
-    Ok(Value::Array(parts))
+    Ok(Value::Array(parts.into()))
 }
 
 fn join_text(
@@ -2212,7 +2220,7 @@ fn join_text(
         }
         text.push_str(part);
     }
-    Ok(Value::Str(text))
+    Ok(Value::Str((text).into()))
 }
 
 fn contains_text(
@@ -2223,14 +2231,14 @@ fn contains_text(
     let (Some(Value::Str(text)), Some(Value::Str(part))) = (text, part) else {
         return Err(type_error(span, "contains needs two strings"));
     };
-    Ok(Value::Bool(text.contains(part.as_str())))
+    Ok(Value::Bool(text.contains(&**part)))
 }
 
 fn trim_text(text: Option<&Value>, span: Span) -> Result<Value, RuntimeError> {
     let Some(Value::Str(text)) = text else {
         return Err(type_error(span, "trim needs a string"));
     };
-    Ok(Value::Str(text.trim().to_string()))
+    Ok(Value::Str((text.trim().to_string()).into()))
 }
 
 fn insert_map(
@@ -2243,7 +2251,7 @@ fn insert_map(
         return Err(type_error(span, "insert needs a map, a key, and a value"));
     };
     let mut pairs = pairs.clone();
-    if let Some((_, slot)) = pairs.iter_mut().find(|(found, _)| found == key) {
+    if let Some((_, slot)) = pairs.make_mut().iter_mut().find(|(found, _)| found == key) {
         *slot = value.clone();
     } else {
         pairs.push((key.clone(), value.clone()));
@@ -2259,12 +2267,12 @@ fn get_map(map: Option<&Value>, key: Option<&Value>, span: Span) -> Result<Value
         Some((_, value)) => Ok(Value::Enum {
             name: "Option".to_string(),
             variant: "Some".to_string(),
-            fields: vec![value.clone()],
+            fields: (vec![value.clone()]).into(),
         }),
         None => Ok(Value::Enum {
             name: "Option".to_string(),
             variant: "None".to_string(),
-            fields: Vec::new(),
+            fields: (Vec::new()).into(),
         }),
     }
 }
@@ -2291,19 +2299,19 @@ fn read_file(
     match std::fs::read_to_string(&path) {
         Ok(text) if as_lines => {
             if text.is_empty() {
-                return Ok(ok_result(Value::Array(Vec::new())));
+                return Ok(ok_result(Value::Array((Vec::new()).into())));
             }
             let mut rows: Vec<Value> = text
                 .split('\n')
-                .map(|line| Value::Str(line.to_string()))
+                .map(|line| Value::Str((line.to_string()).into()))
                 .collect();
             if text.ends_with('\n') {
                 rows.pop();
             }
-            Ok(ok_result(Value::Array(rows)))
+            Ok(ok_result(Value::Array((rows).into())))
         }
-        Ok(text) => Ok(ok_result(Value::Str(text))),
-        Err(error) => Ok(err_result(Value::Str(error.to_string()))),
+        Ok(text) => Ok(ok_result(Value::Str((text).into()))),
+        Err(error) => Ok(err_result(Value::Str((error.to_string()).into()))),
     }
 }
 
@@ -2319,7 +2327,7 @@ fn write_file(
     let path = resolve_path(base, path);
     match std::fs::write(path, text) {
         Ok(()) => Ok(ok_result(Value::Unit)),
-        Err(error) => Ok(err_result(Value::Str(error.to_string()))),
+        Err(error) => Ok(err_result(Value::Str((error.to_string()).into()))),
     }
 }
 
@@ -2356,7 +2364,7 @@ fn ok_result(value: Value) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Ok".to_string(),
-        fields: vec![value],
+        fields: (vec![value]).into(),
     }
 }
 
@@ -2364,7 +2372,7 @@ fn err_result(value: Value) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Err".to_string(),
-        fields: vec![value],
+        fields: (vec![value]).into(),
     }
 }
 

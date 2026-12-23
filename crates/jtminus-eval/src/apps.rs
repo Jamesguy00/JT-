@@ -82,7 +82,7 @@ pub fn call(
         Builtin::Hmac => {
             let key = bytes_at(&values, 0, span, "hmac")?;
             let data = bytes_at(&values, 1, span, "hmac")?;
-            Ok(Value::Str(hex_encode(&hmac_sha256(&key, &data))))
+            Ok(Value::Str((hex_encode(&hmac_sha256(&key, &data))).into()))
         }
         Builtin::RandomBytes => {
             let count = int_at(&values, 0, span, "random_bytes")?;
@@ -91,14 +91,14 @@ pub fn call(
             }
             let mut bytes = vec![0u8; count as usize];
             fill_random(&mut bytes, host.rng);
-            Ok(Value::Bytes(bytes))
+            Ok(Value::Bytes((bytes).into()))
         }
         Builtin::SecretHash => {
             let password = text_at(&values, 0, span, "secret_hash")?;
             let salt = text_at(&values, 1, span, "secret_hash")?;
-            Ok(Value::Str(hex_encode(&sha256(
-                format!("{salt}:{password}").as_bytes(),
-            ))))
+            Ok(Value::Str(
+                (hex_encode(&sha256(format!("{salt}:{password}").as_bytes()))).into(),
+            ))
         }
         Builtin::SecretOk => {
             let password = text_at(&values, 0, span, "secret_ok")?;
@@ -111,7 +111,7 @@ pub fn call(
             let path = text_at(&values, 0, span, "config_read")?;
             let full = host.base.join(&path);
             Ok(match std::fs::read_to_string(&full) {
-                Ok(text) => ok(Value::Str(config_json(&text))),
+                Ok(text) => ok(Value::Str((config_json(&text)).into())),
                 Err(error) => err(&error.to_string()),
             })
         }
@@ -121,7 +121,7 @@ pub fn call(
             Ok(Value::Unit)
         }
         Builtin::JobPop => Ok(match jobs().lock().expect("jobs").pop() {
-            Some(text) => some(Value::Str(text)),
+            Some(text) => some(Value::Str((text).into())),
             None => none(),
         }),
         Builtin::ScreenClear => {
@@ -230,18 +230,24 @@ fn native_call(which: Builtin, values: Vec<Value>, span: Span) -> Result<Value, 
             let id = int_at(&values, 0, span, "http_next")?;
             Ok(accept_http(id))
         }
-        Builtin::HttpPath => Ok(Value::Str(request_field(
-            int_at(&values, 0, span, "http_path")?,
-            |req| req.path.clone(),
-        ))),
-        Builtin::HttpMethod => Ok(Value::Str(request_field(
-            int_at(&values, 0, span, "http_method")?,
-            |req| req.method.clone(),
-        ))),
-        Builtin::HttpBody => Ok(Value::Str(request_field(
-            int_at(&values, 0, span, "http_body")?,
-            |req| req.body.clone(),
-        ))),
+        Builtin::HttpPath => Ok(Value::Str(
+            (request_field(int_at(&values, 0, span, "http_path")?, |req| {
+                req.path.clone()
+            }))
+            .into(),
+        )),
+        Builtin::HttpMethod => Ok(Value::Str(
+            (request_field(int_at(&values, 0, span, "http_method")?, |req| {
+                req.method.clone()
+            }))
+            .into(),
+        )),
+        Builtin::HttpBody => Ok(Value::Str(
+            (request_field(int_at(&values, 0, span, "http_body")?, |req| {
+                req.body.clone()
+            }))
+            .into(),
+        )),
         Builtin::HttpReply => {
             let id = int_at(&values, 0, span, "http_reply")?;
             let status = int_at(&values, 1, span, "http_reply")?;
@@ -447,8 +453,10 @@ fn read_stream(id: i64) -> Value {
         Some(stream) => {
             let mut buf = [0u8; 4096];
             match stream.read(&mut buf) {
-                Ok(0) => ok(Value::Str(String::new())),
-                Ok(n) => ok(Value::Str(String::from_utf8_lossy(&buf[..n]).into_owned())),
+                Ok(0) => ok(Value::Str((String::new()).into())),
+                Ok(n) => ok(Value::Str(
+                    (String::from_utf8_lossy(&buf[..n]).into_owned()).into(),
+                )),
                 Err(error) => err(&error.to_string()),
             }
         }
@@ -469,7 +477,7 @@ fn bytes_at(
     name: &str,
 ) -> Result<Vec<u8>, RuntimeError> {
     match values.get(index) {
-        Some(Value::Bytes(bytes)) => Ok(bytes.clone()),
+        Some(Value::Bytes(bytes)) => Ok((bytes.clone()).to_vec()),
         _ => Err(fail(span, format!("{name} needs bytes"))),
     }
 }
@@ -478,7 +486,7 @@ fn some(value: Value) -> Value {
     Value::Enum {
         name: "Option".to_string(),
         variant: "Some".to_string(),
-        fields: vec![value],
+        fields: (vec![value]).into(),
     }
 }
 
@@ -486,7 +494,7 @@ fn none() -> Value {
     Value::Enum {
         name: "Option".to_string(),
         variant: "None".to_string(),
-        fields: Vec::new(),
+        fields: (Vec::new()).into(),
     }
 }
 
@@ -729,10 +737,9 @@ impl<T: Read + Write + Send> ReadWrite for T {}
 #[cfg(not(target_arch = "wasm32"))]
 fn http_exchange(method: &str, url: &str, body: &str, bearer: Option<&str>) -> Value {
     match http_raw(method, url, body, bearer, false) {
-        Ok((status, text)) => ok(Value::Str(format!(
-            "{{\"status\":{status},\"body\":\"{}\"}}",
-            escape(&text)
-        ))),
+        Ok((status, text)) => ok(Value::Str(
+            format!("{{\"status\":{status},\"body\":\"{}\"}}", escape(&text)).into(),
+        )),
         Err(message) => err(&message),
     }
 }
@@ -843,15 +850,17 @@ fn read_chunk(id: i64) -> Value {
         return err("http_chunk needs an open stream");
     };
     if chunk.done {
-        return ok(Value::Str(String::new()));
+        return ok(Value::Str((String::new()).into()));
     }
     let mut buf = [0u8; 1024];
     match chunk.stream.read(&mut buf) {
         Ok(0) => {
             chunk.done = true;
-            ok(Value::Str(String::new()))
+            ok(Value::Str((String::new()).into()))
         }
-        Ok(n) => ok(Value::Str(String::from_utf8_lossy(&buf[..n]).into_owned())),
+        Ok(n) => ok(Value::Str(
+            (String::from_utf8_lossy(&buf[..n]).into_owned()).into(),
+        )),
         Err(error) => err(&error.to_string()),
     }
 }
@@ -864,10 +873,10 @@ fn read_sse(id: i64) -> Value {
     };
     loop {
         if let Some(event) = take_sse(&mut chunk.buffer) {
-            return ok(Value::Str(event));
+            return ok(Value::Str((event).into()));
         }
         if chunk.done {
-            return ok(Value::Str(String::new()));
+            return ok(Value::Str((String::new()).into()));
         }
         let mut buf = [0u8; 1024];
         match chunk.stream.read(&mut buf) {
@@ -971,7 +980,9 @@ fn tls_recv(id: i64) -> Value {
         Some(chunk) => {
             let mut buf = [0u8; 4096];
             match chunk.stream.read(&mut buf) {
-                Ok(n) => ok(Value::Str(String::from_utf8_lossy(&buf[..n]).into_owned())),
+                Ok(n) => ok(Value::Str(
+                    (String::from_utf8_lossy(&buf[..n]).into_owned()).into(),
+                )),
                 Err(error) => err(&error.to_string()),
             }
         }
@@ -1090,7 +1101,9 @@ fn ws_recv(id: i64) -> Value {
             *byte ^= mask[index % 4];
         }
     }
-    ok(Value::Str(String::from_utf8_lossy(&payload).into_owned()))
+    ok(Value::Str(
+        (String::from_utf8_lossy(&payload).into_owned()).into(),
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1208,7 +1221,7 @@ fn db_query(id: i64, sql: &str) -> Value {
             Err(error) => return err(&error.to_string()),
         }
     }
-    ok(Value::Str(format!("[{}]", out.join(","))))
+    ok(Value::Str(format!("[{}]", out.join(",")).into()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1275,7 +1288,7 @@ fn pg_query(id: i64, sql: &str) -> Value {
                 }
                 out.push(format!("{{{}}}", fields.join(",")));
             }
-            ok(Value::Str(format!("[{}]", out.join(","))))
+            ok(Value::Str(format!("[{}]", out.join(",")).into()))
         }
         Err(error) => err(&error.to_string()),
     }
@@ -1299,9 +1312,9 @@ fn model_reply(prompt: &str) -> Value {
     match http_raw("POST", &url, &body, key.as_deref(), false) {
         Ok((_, text)) => {
             if let Some(content) = json_content(&text) {
-                ok(Value::Str(content))
+                ok(Value::Str((content).into()))
             } else {
-                ok(Value::Str(text))
+                ok(Value::Str((text).into()))
             }
         }
         Err(message) => err(&message),

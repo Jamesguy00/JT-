@@ -6,6 +6,7 @@
 use std::io::{BufRead, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::{GzDecoder, GzEncoder};
@@ -68,7 +69,7 @@ pub fn build_set(items: Vec<Value>) -> Value {
         }
     }
     set.sort_by_key(|item| item.to_string());
-    Value::Set(set)
+    Value::Set((set).into())
 }
 
 pub fn call(
@@ -80,7 +81,7 @@ pub fn call(
     match which {
         Builtin::Replace => {
             let (text, from, to) = three_text(&values, span, "replace")?;
-            Ok(Value::Str(text.replace(&from, &to)))
+            Ok(Value::Str((text.replace(&from, &to)).into()))
         }
         Builtin::Starts => {
             let (text, prefix) = two_text(&values, span, "starts")?;
@@ -103,7 +104,7 @@ pub fn call(
             if count < 0 {
                 return Err(fail(span, "repeat needs a count of zero or more"));
             }
-            Ok(Value::Str(text.repeat(count as usize)))
+            Ok(Value::Str((text.repeat(count as usize)).into()))
         }
         Builtin::Pad | Builtin::PadLeft => {
             let text = text_at(&values, 0, span, "pad")?;
@@ -114,20 +115,20 @@ pub fn call(
             let width = width as usize;
             let len = text.chars().count();
             if len >= width {
-                return Ok(Value::Str(text));
+                return Ok(Value::Str((text).into()));
             }
             let fill = " ".repeat(width - len);
             if which == Builtin::PadLeft {
-                Ok(Value::Str(format!("{fill}{text}")))
+                Ok(Value::Str(format!("{fill}{text}").into()))
             } else {
-                Ok(Value::Str(format!("{text}{fill}")))
+                Ok(Value::Str(format!("{text}{fill}").into()))
             }
         }
         Builtin::Lower => Ok(Value::Str(
-            text_at(&values, 0, span, "lower")?.to_lowercase(),
+            (text_at(&values, 0, span, "lower")?.to_lowercase()).into(),
         )),
         Builtin::Upper => Ok(Value::Str(
-            text_at(&values, 0, span, "upper")?.to_uppercase(),
+            (text_at(&values, 0, span, "upper")?.to_uppercase()).into(),
         )),
         Builtin::Pop => pop_end(list_at(&values, 0, span, "pop")?),
         Builtin::Dequeue | Builtin::PopFront => pop_front(list_at(&values, 0, span, "pop")?),
@@ -143,7 +144,7 @@ pub fn call(
                 return Err(fail(span, "insert index is out of bounds"));
             }
             items.insert(index as usize, value);
-            Ok(Value::Array(items))
+            Ok(Value::Array((items).into()))
         }
         Builtin::Remove => {
             let mut items = list_at(&values, 0, span, "remove")?;
@@ -152,17 +153,17 @@ pub fn call(
                 return Err(fail(span, "remove index is out of bounds"));
             }
             items.remove(index as usize);
-            Ok(Value::Array(items))
+            Ok(Value::Array((items).into()))
         }
         Builtin::Reverse => {
             let mut items = list_at(&values, 0, span, "reverse")?;
             items.reverse();
-            Ok(Value::Array(items))
+            Ok(Value::Array((items).into()))
         }
         Builtin::Sort => {
             let mut items = list_at(&values, 0, span, "sort")?;
             sort_values(&mut items, span)?;
-            Ok(Value::Array(items))
+            Ok(Value::Array((items).into()))
         }
         Builtin::IndexOf => {
             let items = list_at(&values, 0, span, "index_of")?;
@@ -194,7 +195,7 @@ pub fn call(
                     out.push(item);
                 }
             }
-            Ok(Value::Array(out))
+            Ok(Value::Array((out).into()))
         }
         Builtin::Flatten => {
             let items = list_at(&values, 0, span, "flatten")?;
@@ -210,29 +211,29 @@ pub fn call(
                     }
                 }
             }
-            Ok(Value::Array(out))
+            Ok(Value::Array((out).into()))
         }
         Builtin::Enqueue => {
             let mut items = list_at(&values, 0, span, "enqueue")?;
             items.push(value_at(&values, 1, span, "enqueue")?);
-            Ok(Value::Array(items))
+            Ok(Value::Array((items).into()))
         }
         Builtin::PushFront => {
             let mut items = list_at(&values, 0, span, "push_front")?;
             items.insert(0, value_at(&values, 1, span, "push_front")?);
-            Ok(Value::Array(items))
+            Ok(Value::Array((items).into()))
         }
         Builtin::HeapPush => {
             let mut items = list_at(&values, 0, span, "heap_push")?;
             items.push(value_at(&values, 1, span, "heap_push")?);
             sift_up(&mut items, span)?;
-            Ok(Value::Array(items))
+            Ok(Value::Array((items).into()))
         }
         Builtin::Drop => {
             let mut pairs = map_at(&values, 0, span, "drop")?;
             let key = value_at(&values, 1, span, "drop")?;
             pairs.retain(|(seen, _)| seen != &key);
-            Ok(Value::Map(pairs))
+            Ok(Value::Map((pairs).into()))
         }
         Builtin::HasKey => {
             let pairs = map_at(&values, 0, span, "has_key")?;
@@ -264,7 +265,7 @@ pub fn call(
                     pairs.push((key, value));
                 }
             }
-            Ok(Value::Map(pairs))
+            Ok(Value::Map((pairs).into()))
         }
         Builtin::Include => {
             let mut items = set_at(&values, 0, span, "include")?;
@@ -273,13 +274,13 @@ pub fn call(
                 items.push(value);
                 items.sort_by_key(|item| item.to_string());
             }
-            Ok(Value::Set(items))
+            Ok(Value::Set((items).into()))
         }
         Builtin::Exclude => {
             let mut items = set_at(&values, 0, span, "exclude")?;
             let value = value_at(&values, 1, span, "exclude")?;
             items.retain(|seen| seen != &value);
-            Ok(Value::Set(items))
+            Ok(Value::Set((items).into()))
         }
         Builtin::Union => {
             let mut items = set_at(&values, 0, span, "union")?;
@@ -289,7 +290,7 @@ pub fn call(
                 }
             }
             items.sort_by_key(|item| item.to_string());
-            Ok(Value::Set(items))
+            Ok(Value::Set((items).into()))
         }
         Builtin::Intersect => {
             let left = set_at(&values, 0, span, "intersect")?;
@@ -309,7 +310,7 @@ pub fn call(
                     .collect(),
             ))
         }
-        Builtin::Members => Ok(Value::Array(set_at(&values, 0, span, "members")?)),
+        Builtin::Members => Ok(Value::Array(set_at(&values, 0, span, "members")?.into())),
         Builtin::Gcd => {
             let mut left = int_at(&values, 0, span, "gcd")?.unsigned_abs();
             let mut right = int_at(&values, 1, span, "gcd")?.unsigned_abs();
@@ -355,7 +356,7 @@ pub fn call(
         Builtin::Stamp => {
             let ms = int_at(&values, 0, span, "stamp")?;
             format_stamp(ms, 0)
-                .map(Value::Str)
+                .map(|text| Value::Str(text.into()))
                 .ok_or_else(|| fail(span, "stamp is outside the supported range"))
         }
         Builtin::StampIn => {
@@ -364,7 +365,7 @@ pub fn call(
             let offset = parse_offset(&zone)
                 .ok_or_else(|| fail(span, "stamp_in needs Z or an offset such as +07:00"))?;
             format_stamp(ms, offset)
-                .map(Value::Str)
+                .map(|text| Value::Str(text.into()))
                 .ok_or_else(|| fail(span, "stamp is outside the supported range"))
         }
         Builtin::ParseStamp => {
@@ -405,13 +406,14 @@ pub fn call(
                     let mut names = Vec::new();
                     for entry in entries {
                         match entry {
-                            Ok(entry) => names
-                                .push(Value::Str(entry.file_name().to_string_lossy().into_owned())),
+                            Ok(entry) => names.push(Value::Str(
+                                (entry.file_name().to_string_lossy().into_owned()).into(),
+                            )),
                             Err(error) => return Ok(err(&error.to_string())),
                         }
                     }
                     names.sort_by_key(|left| left.to_string());
-                    ok(Value::Array(names))
+                    ok(Value::Array((names).into()))
                 }
                 Err(error) => err(&error.to_string()),
             })
@@ -446,7 +448,7 @@ pub fn call(
         Builtin::ReadBytes => {
             let path = resolve(host.base, &text_at(&values, 0, span, "read_bytes")?);
             Ok(match std::fs::read(path) {
-                Ok(bytes) => ok(Value::Bytes(bytes)),
+                Ok(bytes) => ok(Value::Bytes((bytes).into())),
                 Err(error) => err(&error.to_string()),
             })
         }
@@ -466,23 +468,23 @@ pub fn call(
                 ));
             }
             Ok(match read_chunk(&path, offset as u64, count as usize) {
-                Ok(bytes) => ok(Value::Bytes(bytes)),
+                Ok(bytes) => ok(Value::Bytes((bytes).into())),
                 Err(error) => err(&error),
             })
         }
         Builtin::TempFile => Ok(match temp_path(false) {
-            Ok(path) => ok(Value::Str(path)),
+            Ok(path) => ok(Value::Str((path).into())),
             Err(error) => err(&error),
         }),
         Builtin::TempDir => Ok(match temp_path(true) {
-            Ok(path) => ok(Value::Str(path)),
+            Ok(path) => ok(Value::Str((path).into())),
             Err(error) => err(&error),
         }),
         Builtin::JoinPath => {
             let left = text_at(&values, 0, span, "join_path")?;
             let right = text_at(&values, 1, span, "join_path")?;
             Ok(Value::Str(
-                Path::new(&left).join(right).to_string_lossy().into_owned(),
+                (Path::new(&left).join(right).to_string_lossy().into_owned()).into(),
             ))
         }
         Builtin::Parent => Ok(path_part(&text_at(&values, 0, span, "parent")?, |path| {
@@ -507,16 +509,20 @@ pub fn call(
         Builtin::Absolute => {
             let path = resolve(host.base, &text_at(&values, 0, span, "absolute")?);
             Ok(match std::path::absolute(&path) {
-                Ok(path) => ok(Value::Str(path.to_string_lossy().into_owned())),
+                Ok(path) => ok(Value::Str((path.to_string_lossy().into_owned()).into())),
                 Err(error) => err(&error.to_string()),
             })
         }
         Builtin::NormalizePath => {
             let path = text_at(&values, 0, span, "normalize_path")?;
-            Ok(Value::Str(normalize(&path)))
+            Ok(Value::Str((normalize(&path)).into()))
         }
         Builtin::Args => Ok(Value::Array(
-            host.args.iter().cloned().map(Value::Str).collect(),
+            host.args
+                .iter()
+                .cloned()
+                .map(|text| Value::Str(text.into()))
+                .collect(),
         )),
         Builtin::Input => {
             let mut line = String::new();
@@ -529,7 +535,7 @@ pub fn call(
                             line.pop();
                         }
                     }
-                    Ok(some(Value::Str(line)))
+                    Ok(some(Value::Str((line).into())))
                 }
                 Err(_) => Ok(none()),
             }
@@ -542,7 +548,7 @@ pub fn call(
         Builtin::Env => {
             let name = text_at(&values, 0, span, "env")?;
             Ok(match std::env::var(name) {
-                Ok(value) => some(Value::Str(value)),
+                Ok(value) => some(Value::Str((value).into())),
                 Err(_) => none(),
             })
         }
@@ -566,8 +572,8 @@ pub fn call(
                     ok(Value::Pair(
                         Box::new(Value::Int(code)),
                         Box::new(Value::Pair(
-                            Box::new(Value::Str(stdout)),
-                            Box::new(Value::Str(stderr)),
+                            Box::new(Value::Str((stdout).into())),
+                            Box::new(Value::Str((stderr).into())),
                         )),
                     ))
                 }
@@ -617,7 +623,7 @@ pub fn call(
             let text = text_at(&values, 0, span, "capture")?;
             let pattern = text_at(&values, 1, span, "capture")?;
             Ok(match regex_find(&text, &pattern) {
-                Ok(Some(found)) => some(Value::Str(found)),
+                Ok(Some(found)) => some(Value::Str((found).into())),
                 Ok(None) => none(),
                 Err(error) => return Err(fail(span, error)),
             })
@@ -627,7 +633,13 @@ pub fn call(
             Ok(match parse_csv(&text) {
                 Ok(rows) => ok(Value::Array(
                     rows.into_iter()
-                        .map(|row| Value::Array(row.into_iter().map(Value::Str).collect()))
+                        .map(|row| {
+                            Value::Array(
+                                row.into_iter()
+                                    .map(|text| Value::Str(text.into()))
+                                    .collect(),
+                            )
+                        })
                         .collect(),
                 )),
                 Err(error) => err(&error),
@@ -653,45 +665,47 @@ pub fn call(
                     out.push_str(&csv_cell(&text));
                 }
             }
-            Ok(Value::Str(out))
+            Ok(Value::Str((out).into()))
         }
         Builtin::BytesOf => Ok(Value::Bytes(
-            text_at(&values, 0, span, "bytes")?.into_bytes(),
+            (text_at(&values, 0, span, "bytes")?.into_bytes()).into(),
         )),
         Builtin::Utf8 => {
             let bytes = bytes_at(&values, 0, span, "utf8")?;
             Ok(match String::from_utf8(bytes) {
-                Ok(text) => ok(Value::Str(text)),
+                Ok(text) => ok(Value::Str((text).into())),
                 Err(_) => err("bytes are not valid UTF-8"),
             })
         }
-        Builtin::Hex => Ok(Value::Str(hex_encode(&bytes_at(&values, 0, span, "hex")?))),
+        Builtin::Hex => Ok(Value::Str(
+            (hex_encode(&bytes_at(&values, 0, span, "hex")?)).into(),
+        )),
         Builtin::Unhex => {
             let text = text_at(&values, 0, span, "unhex")?;
             Ok(match hex_decode(&text) {
-                Some(bytes) => ok(Value::Bytes(bytes)),
+                Some(bytes) => ok(Value::Bytes((bytes).into())),
                 None => err("unhex needs an even number of hex digits"),
             })
         }
-        Builtin::Base64 => Ok(Value::Str(base64_encode(&bytes_at(
-            &values, 0, span, "base64",
-        )?))),
+        Builtin::Base64 => Ok(Value::Str(
+            (base64_encode(&bytes_at(&values, 0, span, "base64")?)).into(),
+        )),
         Builtin::Unbase64 => {
             let text = text_at(&values, 0, span, "unbase64")?;
             Ok(match base64_decode(&text) {
-                Some(bytes) => ok(Value::Bytes(bytes)),
+                Some(bytes) => ok(Value::Bytes((bytes).into())),
                 None => err("unbase64 needs standard base64 text"),
             })
         }
-        Builtin::Sha256 => Ok(Value::Str(hex_encode(&sha256(&bytes_at(
-            &values, 0, span, "sha256",
-        )?)))),
+        Builtin::Sha256 => Ok(Value::Str(
+            (hex_encode(&sha256(&bytes_at(&values, 0, span, "sha256")?))).into(),
+        )),
         Builtin::Gzip => {
             let bytes = bytes_at(&values, 0, span, "gzip")?;
             let mut encoder = GzEncoder::new(bytes.as_slice(), Compression::default());
             let mut out = Vec::new();
             Ok(match encoder.read_to_end(&mut out) {
-                Ok(_) => ok(Value::Bytes(out)),
+                Ok(_) => ok(Value::Bytes((out).into())),
                 Err(error) => err(&error.to_string()),
             })
         }
@@ -700,14 +714,14 @@ pub fn call(
                 .first()
                 .ok_or_else(|| fail(span, "to_json expects 1 argument"))?;
             match encode_json(value) {
-                Ok(text) => Ok(Value::Str(text)),
+                Ok(text) => Ok(Value::Str((text).into())),
                 Err(message) => Err(fail(span, message)),
             }
         }
         Builtin::JsonGet => {
             let (text, path) = two_text(&values, span, "json_get")?;
             Ok(match json_get(&text, &path) {
-                Ok(found) => ok(Value::Str(found)),
+                Ok(found) => ok(Value::Str((found).into())),
                 Err(message) => err(&message),
             })
         }
@@ -716,7 +730,7 @@ pub fn call(
             let mut decoder = GzDecoder::new(bytes.as_slice());
             let mut out = Vec::new();
             Ok(match decoder.read_to_end(&mut out) {
-                Ok(_) => ok(Value::Bytes(out)),
+                Ok(_) => ok(Value::Bytes((out).into())),
                 Err(error) => err(&error.to_string()),
             })
         }
@@ -729,7 +743,7 @@ fn pop_end(mut items: Vec<Value>) -> Result<Value, RuntimeError> {
     match items.pop() {
         Some(item) => Ok(some(Value::Pair(
             Box::new(item),
-            Box::new(Value::Array(items)),
+            Box::new(Value::Array((items).into())),
         ))),
         None => Ok(none()),
     }
@@ -742,7 +756,7 @@ fn pop_front(mut items: Vec<Value>) -> Result<Value, RuntimeError> {
     let item = items.remove(0);
     Ok(some(Value::Pair(
         Box::new(item),
-        Box::new(Value::Array(items)),
+        Box::new(Value::Array((items).into())),
     )))
 }
 
@@ -756,7 +770,7 @@ fn heap_pop(mut items: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
     sift_down(&mut items, span)?;
     Ok(some(Value::Pair(
         Box::new(item),
-        Box::new(Value::Array(items)),
+        Box::new(Value::Array((items).into())),
     )))
 }
 
@@ -996,9 +1010,11 @@ fn read_chunk(path: &Path, offset: u64, count: usize) -> Result<Vec<u8>, String>
 
 fn temp_path(dir: bool) -> Result<String, String> {
     let base = std::env::temp_dir();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let stamp = now_ms();
     let pid = std::process::id();
-    let path = base.join(format!("jtminus-{pid}-{stamp}"));
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = base.join(format!("jtminus-{pid}-{stamp}-{seq}"));
     if dir {
         std::fs::create_dir(&path).map_err(|error| error.to_string())?;
     } else {
@@ -1027,7 +1043,7 @@ fn normalize(path: &str) -> String {
 
 fn path_part(path: &str, pick: impl Fn(&Path) -> Option<String>) -> Value {
     match pick(Path::new(path)) {
-        Some(part) => some(Value::Str(part)),
+        Some(part) => some(Value::Str((part).into())),
         None => none(),
     }
 }
@@ -1480,7 +1496,7 @@ pub(crate) fn text_at(
     name: &str,
 ) -> Result<String, RuntimeError> {
     match values.get(index) {
-        Some(Value::Str(text)) => Ok(text.clone()),
+        Some(Value::Str(text)) => Ok((text.clone()).to_string()),
         _ => Err(fail(span, format!("{name} needs text"))),
     }
 }
@@ -1504,7 +1520,7 @@ fn list_at(
     name: &str,
 ) -> Result<Vec<Value>, RuntimeError> {
     match values.get(index) {
-        Some(Value::Array(items)) => Ok(items.clone()),
+        Some(Value::Array(items)) => Ok((items.clone()).to_vec()),
         _ => Err(fail(span, format!("{name} needs a list"))),
     }
 }
@@ -1516,7 +1532,7 @@ fn map_at(
     name: &str,
 ) -> Result<Vec<(Value, Value)>, RuntimeError> {
     match values.get(index) {
-        Some(Value::Map(pairs)) => Ok(pairs.clone()),
+        Some(Value::Map(pairs)) => Ok((pairs.clone()).to_vec()),
         _ => Err(fail(span, format!("{name} needs a table"))),
     }
 }
@@ -1528,7 +1544,7 @@ fn set_at(
     name: &str,
 ) -> Result<Vec<Value>, RuntimeError> {
     match values.get(index) {
-        Some(Value::Set(items)) => Ok(items.clone()),
+        Some(Value::Set(items)) => Ok((items.clone()).to_vec()),
         _ => Err(fail(span, format!("{name} needs a set"))),
     }
 }
@@ -1540,7 +1556,7 @@ fn bytes_at(
     name: &str,
 ) -> Result<Vec<u8>, RuntimeError> {
     match values.get(index) {
-        Some(Value::Bytes(bytes)) => Ok(bytes.clone()),
+        Some(Value::Bytes(bytes)) => Ok((bytes.clone()).to_vec()),
         _ => Err(fail(span, format!("{name} needs bytes"))),
     }
 }
@@ -1575,7 +1591,7 @@ fn some(value: Value) -> Value {
     Value::Enum {
         name: "Option".to_string(),
         variant: "Some".to_string(),
-        fields: vec![value],
+        fields: (vec![value]).into(),
     }
 }
 
@@ -1583,7 +1599,7 @@ fn none() -> Value {
     Value::Enum {
         name: "Option".to_string(),
         variant: "None".to_string(),
-        fields: Vec::new(),
+        fields: (Vec::new()).into(),
     }
 }
 
@@ -1591,7 +1607,7 @@ pub(crate) fn ok(value: Value) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Ok".to_string(),
-        fields: vec![value],
+        fields: (vec![value]).into(),
     }
 }
 
@@ -1599,7 +1615,7 @@ pub(crate) fn err(message: &str) -> Value {
     Value::Enum {
         name: "Result".to_string(),
         variant: "Err".to_string(),
-        fields: vec![Value::Str(message.to_string())],
+        fields: (vec![Value::Str((message.to_string()).into())]).into(),
     }
 }
 

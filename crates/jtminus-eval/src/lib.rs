@@ -19,7 +19,10 @@ use jtminus_syntax::{parse, render, Diagnostic, Span};
 mod apps;
 mod bytecode;
 mod interpret;
+mod shared;
 mod stdlib;
+
+pub(crate) use shared::{Blob, Fields, Items, List, Members, Table, Text};
 
 pub use bytecode::Bytecode;
 pub use interpret::{Backend, Output, TreeWalk};
@@ -130,20 +133,20 @@ pub enum Value {
     /// Bits of an `f64`.
     Float(u64),
     Bool(bool),
-    Str(String),
-    Array(Vec<Value>),
+    Str(Text),
+    Array(List),
     Range {
         start: i64,
         end: i64,
     },
     Struct {
         name: String,
-        fields: Vec<(String, Value)>,
+        fields: Fields,
     },
     Enum {
         name: String,
         variant: String,
-        fields: Vec<Value>,
+        fields: Items,
     },
     /// Index into the session's closure table.
     Closure(u32),
@@ -156,12 +159,12 @@ pub enum Value {
         receiver: Box<Value>,
     },
     /// Key-value pairs in insertion order. An existing key keeps its place.
-    Map(Vec<(Value, Value)>),
+    Map(Table),
     Pair(Box<Value>, Box<Value>),
     /// Raw bytes. Display is `bytes` followed by lowercase hex.
-    Bytes(Vec<u8>),
+    Bytes(Blob),
     /// Members in display order. Duplicates are dropped.
-    Set(Vec<Value>),
+    Set(Members),
     Unit,
 }
 
@@ -975,7 +978,10 @@ show 1 + 2."#)
         .unwrap();
         assert_eq!(result, Value::Unit);
         assert_eq!(output, "hi\nthere\nyes\n3\n");
-        assert_eq!(value("\"a\" + \"b\""), Value::Str("ab".to_string()));
+        assert_eq!(
+            value("\"a\" + \"b\""),
+            Value::Str(("ab".to_string()).into())
+        );
     }
 
     #[test]
@@ -1180,7 +1186,7 @@ forever(0)"#)
                 r#"hold p = pair[1, "a"].
 p's second"#
             ),
-            Value::Str("a".to_string())
+            Value::Str(("a".to_string()).into())
         );
 
         let rejected = r#"promise Show.
@@ -1201,7 +1207,10 @@ present(1)"#;
         assert_eq!(value("(1 + 2) * 3"), Value::Int(9));
         assert_eq!(value("10 % 3"), Value::Int(1));
         assert_eq!(value("-5 + 2"), Value::Int(-3));
-        assert_eq!(value("\"a\" + \"b\""), Value::Str("ab".to_string()));
+        assert_eq!(
+            value("\"a\" + \"b\""),
+            Value::Str(("ab".to_string()).into())
+        );
         assert_eq!(
             value(
                 r#"hold x = 1.
@@ -1285,7 +1294,7 @@ a[0]"#
 redo a[1] = 9.
 a"#
             ),
-            Value::Array(vec![Value::Int(1), Value::Int(9), Value::Int(3)])
+            Value::Array((vec![Value::Int(1), Value::Int(9), Value::Int(3)]).into())
         );
         assert_eq!(
             value(
@@ -1303,22 +1312,25 @@ a[0][0]"#
             ),
             Value::Int(1)
         );
-        assert_eq!(value("\"ab\"[1]"), Value::Str("b".to_string()));
-        assert_eq!(value("\"ab\"[0]"), Value::Str("a".to_string()));
-        assert_eq!(value("\"hé\"[1]"), Value::Str("é".to_string()));
-        assert_eq!(value("\"hello\"[1..4]"), Value::Str("ell".to_string()));
-        assert_eq!(value("\"hé\"[0..2]"), Value::Str("hé".to_string()));
+        assert_eq!(value("\"ab\"[1]"), Value::Str(("b".to_string()).into()));
+        assert_eq!(value("\"ab\"[0]"), Value::Str(("a".to_string()).into()));
+        assert_eq!(value("\"hé\"[1]"), Value::Str(("é".to_string()).into()));
+        assert_eq!(
+            value("\"hello\"[1..4]"),
+            Value::Str(("ell".to_string()).into())
+        );
+        assert_eq!(value("\"hé\"[0..2]"), Value::Str(("hé".to_string()).into()));
         assert_eq!(
             value("list[1, 2, 3, 4][1..3]"),
-            Value::Array(vec![Value::Int(2), Value::Int(3)])
+            Value::Array((vec![Value::Int(2), Value::Int(3)]).into())
         );
         assert_eq!(
             value("list[1, 2, 3][1..]"),
-            Value::Array(vec![Value::Int(2), Value::Int(3)])
+            Value::Array((vec![Value::Int(2), Value::Int(3)]).into())
         );
         assert_eq!(
             value("list[1, 2, 3][..2]"),
-            Value::Array(vec![Value::Int(1), Value::Int(2)])
+            Value::Array((vec![Value::Int(1), Value::Int(2)]).into())
         );
         match run("list[1][3]") {
             Err(EvalError::Runtime(error)) => {
@@ -1451,7 +1463,7 @@ f()"#
         assert_eq!(value("5 / 2.0"), float(2.5));
         assert_eq!(value("1 < 2.5"), Value::Bool(true));
         let interpolated = value("\"n={1 + 1}\"");
-        assert_eq!(interpolated, Value::Str("n=2".to_string()));
+        assert_eq!(interpolated, Value::Str(("n=2".to_string()).into()));
         assert_eq!(interpolated.to_string(), "n=2");
         let (result, output) = run(r#"show list[1, 2].
 show 1 + 2.5.
@@ -1603,10 +1615,13 @@ keys(scores)"#)
         .0;
         assert_eq!(
             keys,
-            Value::Array(vec![
-                Value::Str("a".to_string()),
-                Value::Str("b".to_string())
-            ])
+            Value::Array(
+                (vec![
+                    Value::Str(("a".to_string()).into()),
+                    Value::Str(("b".to_string()).into())
+                ])
+                .into()
+            )
         );
         let error = run("contains(1, \"a\")").unwrap_err();
         assert!(error
@@ -1690,7 +1705,7 @@ items"#)
         .unwrap();
         assert_eq!(
             value,
-            Value::Array(vec![Value::Int(3), Value::Int(-8), Value::Int(5)])
+            Value::Array((vec![Value::Int(3), Value::Int(-8), Value::Int(5)]).into())
         );
         assert_eq!(output, "3\n2\n-8\n8\n3n\n42\n3\n");
         let error = run("assert(1 == 2).").unwrap_err();
@@ -1861,7 +1876,7 @@ f(3)"#
 .task
 id("a")"#
             ),
-            Value::Str("a".to_string())
+            Value::Str(("a".to_string()).into())
         );
         assert_eq!(
             value(
@@ -1878,7 +1893,7 @@ each k in m.
 .each
 s"#
             ),
-            Value::Str("ba".to_string())
+            Value::Str(("ba".to_string()).into())
         );
         assert_eq!(
             value(

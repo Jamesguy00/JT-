@@ -635,15 +635,25 @@ impl<'a> Resolver<'a> {
                 }
                 ExprKind::Place(place)
             }
-            jtminus_syntax::ExprKind::Index { target, index } => ExprKind::Index {
-                target: self.resolve_expr(target),
-                index: self.resolve_expr(index),
-            },
-            jtminus_syntax::ExprKind::Slice { target, start, end } => ExprKind::Slice {
-                target: self.resolve_expr(target),
-                start: start.map(|expr| self.resolve_expr(expr)),
-                end: end.map(|expr| self.resolve_expr(expr)),
-            },
+            jtminus_syntax::ExprKind::Index { target, index } => {
+                let target = self.resolve_expr(target);
+                let index = self.resolve_expr(index);
+                let id = self.push_expr(ExprKind::Index { target, index }, span);
+                if let Some(Form::Array(inner)) = self.expr_form.get(&target.0).cloned() {
+                    self.expr_form.insert(id.0, *inner);
+                }
+                return id;
+            }
+            jtminus_syntax::ExprKind::Slice { target, start, end } => {
+                let target = self.resolve_expr(target);
+                let start = start.map(|expr| self.resolve_expr(expr));
+                let end = end.map(|expr| self.resolve_expr(expr));
+                let id = self.push_expr(ExprKind::Slice { target, start, end }, span);
+                if let Some(form) = self.expr_form.get(&target.0).cloned() {
+                    self.expr_form.insert(id.0, form);
+                }
+                return id;
+            }
             jtminus_syntax::ExprKind::Range { start, end } => ExprKind::Range {
                 start: self.resolve_expr(start),
                 end: self.resolve_expr(end),

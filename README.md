@@ -131,6 +131,8 @@ cargo run -p jtminus-cli --release -- bench
 cargo run -p jtminus-cli -- lsp
 cargo run -p jtminus-cli -- test examples/tiny.jtm
 cargo run -p jtminus-cli -- run examples/tiny_run.jtm
+cargo run -p jtminus-cli --release -- run examples/selfhost.jtm -- arithmetic.jtm
+cargo run -p jtminus-cli --release -- run examples/selfhost.jtm -- selfhost.jtm
 cargo run -p jtminus-cli
 ```
 
@@ -143,6 +145,7 @@ With no arguments, `jtminus` starts a REPL. The prompt is `> `.
 | `jtminus-syntax` | Spans, lexer, arena-backed AST, parser, diagnostics |
 | `jtminus-resolve` | Names and the type checker |
 | `jtminus-eval` | Bytecode VM and the tree-walk reference |
+| `examples/selfhost.jtm` | JT- lexer, parser, checker, compiler, and VM |
 | `jtminus-cli` | `jtminus` binary, REPL, and language server |
 
 ## Checks

@@ -25,15 +25,15 @@ JT- is a general-purpose language: readable enough to learn from, and complete e
 - [x] Performance. `jtminus bench` runs in CI, the bytecode VM no longer copies each instruction, values stay copied, the execution choice is the bytecode VM rather than a JIT or native code, and the interpreter builds for `wasm32-wasip1`. `docs/PERFORMANCE.md` records the comparison.
 - [x] Learner experience. Errors carry codes, `jtminus explain` prints the catalog, a file can report more than one error, unused bindings are warnings, `JTMINUS_BEGINNER` adds the explanation, and `docs/BOOK.md`, `docs/REFERENCE.md`, `docs/GALLERY.md`, `docs/PROJECTS.md`, `docs/MIGRATION.md`, and `exercises/` are in the tree.
 - [x] Apps. JSON, TCP, TLS, HTTP, streaming, WebSockets, SQLite, Postgres, a hosted-model client, and `examples/chat.jtm`. The graphical interface is a served page. `Dockerfile` builds the interpreter.
+- [x] Self-host. `examples/selfhost.jtm` lexes, parses, checks, compiles, and runs a JT- subset. The CLI compares that compiler with the Rust engine on `arithmetic.jtm`, `fibonacci.jtm`, `loops.jtm`, and `arrays.jtm`. Running the compiler on its own source prints `42` twice, and a second run prints the same text. The Rust bytecode VM stays the reference engine.
 
-That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, and an installer. The JT- compiler itself is still the Rust code in this repository. macOS builds are not signed or notarized.
+That is a typed language with files, strings, maps, tests, formatting, a bytecode runtime, an editor connection, a second language written in JT-, a compiler written in JT-, and an installer. macOS builds are not signed or notarized.
 
 ## Still to build
 
 Work proceeds in this order. Each item should land with tests and an update to `SPEC.md`. Decisions that the language leaves open are recorded in `DECISIONS.md`.
 
-1. **Phase 7. Self-host.** A JT- lexer, parser, checker, compiler, and VM, checked against the Rust engine, then a bootstrap whose output matches.
-2. **Phase 8. Ecosystem and 1.0.** Semver, a changelog, the spec, docs, license, contribution guide, and CI on Linux, macOS, and Windows.
+1. **Phase 8. Ecosystem and 1.0.** Semver, a changelog, the spec, docs, license, contribution guide, and CI on Linux, macOS, and Windows.
 
 ## Design decisions
 
