@@ -1,0 +1,9 @@
+[package]
+name = "jtminus-resolve"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Name resolution and static types for JT-"
+
+[dependencies]
+jtminus-syntax = { path = "../jtminus-syntax" }

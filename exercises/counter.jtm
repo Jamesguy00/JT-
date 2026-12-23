@@ -1,0 +1,14 @@
+note Count from 0 up to, but not including, `limit`.
+
+task count_to (limit: whole) whole.
+  hold n = 0.
+  repeat while n < limit.
+    redo n = n + 1.
+  .repeat
+  yield n.
+.count_to
+
+task test_count ().
+  assert(count_to(3) == 3).
+  assert(count_to(0) == 0).
+.test_count

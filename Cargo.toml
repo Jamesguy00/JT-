@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/jtminus-syntax",
+    "crates/jtminus-resolve",
+    "crates/jtminus-eval",
+    "crates/jtminus-cli",
+]
+
+[workspace.package]
+edition = "2021"
+version = "1.0.0"
+publish = false

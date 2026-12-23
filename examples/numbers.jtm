@@ -1,0 +1,6 @@
+show floor(1.9).
+show ceil(1.1).
+show round(-1.5).
+show sqrt(9).
+show pow(2, 10).
+show sin(0.0).

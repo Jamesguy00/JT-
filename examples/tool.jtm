@@ -1,0 +1,67 @@
+note A command-line tool. With no arguments it walks the directory beside this
+note file and prints `tool`. `jtminus run examples/tool.jtm -- echo hi` prints the
+note arguments and one line of standard input. `jtminus test examples/tool.jtm`
+note checks the helpers, including a count of files in a temporary directory.
+task count_programs(dir: text) whole.
+  hold listed = list_dir(dir).
+  pick listed.
+    case stuck of _.
+      yield 0.
+    case done of names.
+      hold count = 0.
+      each name in names.
+        ask ends(name, ".jtm").
+          redo count = count + 1.
+        .ask
+      .each
+      yield count.
+  .pick
+.count_programs
+task test_replace_and_sort().
+  assert_eq(replace("a-a", "a", "b"), "b-b").
+  assert_eq(sort(list[2, 1]), list[1, 2]).
+.test_replace_and_sort
+task test_set_and_csv().
+  assert_eq(len(set[1, 1, 2]), 2).
+  assert_eq(to_csv(list[list["a", "b"]]), "a,b").
+.test_set_and_csv
+task test_count_dir().
+  pick temp_dir().
+    case stuck of _.
+      assert(no).
+    case done of dir.
+      hold path = join_path(dir, "a.jtm").
+      pick write(path, "show 1.").
+        case stuck of _.
+          assert(no).
+        case done of _.
+          assert_eq(count_programs(dir), 1).
+      .pick
+      pick delete(dir).
+        case stuck of _.
+          assert(no).
+        case done of _.
+          assert(yes).
+      .pick
+  .pick
+.test_count_dir
+task test_skip_stdin().
+  assert(no).
+.test_skip_stdin
+hold given = args().
+ask len(given) == 0.
+  log_line("info", "walking files").
+  hold seen = count_programs(".").
+  ask seen >= 0.
+    show "tool".
+  .ask
+else.
+  log_line("info", "echo").
+  show join(given, " ").
+  pick input().
+    case got of line.
+      show line.
+    case miss.
+      show "".
+  .pick
+.ask

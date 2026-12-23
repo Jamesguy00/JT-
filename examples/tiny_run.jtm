@@ -1,0 +1,13 @@
+note Run examples/sample.tiny and print the number it computes.
+open "tiny.jtm".
+pick read("sample.tiny").
+  case done of text.
+pick eval_program(text).
+  case done of n.
+    show n.
+  case stuck of message.
+    show message.
+.pick
+  case stuck of message.
+    show message.
+.pick

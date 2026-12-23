@@ -1,0 +1,12 @@
+pick lines("math.jtm").
+  case done of rows.
+    show len(rows).
+  case stuck of reason.
+    show reason.
+.pick
+pick read("missing.jtm").
+  case done of _.
+    show "present".
+  case stuck of _.
+    show "missing".
+.pick

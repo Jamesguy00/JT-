@@ -1,0 +1,52 @@
+note A short tour of the application library. It opens a temporary SQLite
+note database, stores one row, and prints the row, an HMAC, and a config value.
+
+pick temp_dir().
+  case stuck of problem.
+    show problem.
+  case done of dir.
+    hold path = join_path(dir, "app.db").
+    pick db_open(path).
+      case stuck of problem.
+        show problem.
+      case done of db.
+        pick db_exec(db, "create table notes (body text); insert into notes values ('ready');").
+          case stuck of problem.
+            show problem.
+          case done of _.
+            pick db_query(db, "select body from notes").
+              case stuck of problem.
+                show problem.
+              case done of rows.
+                show rows.
+            .pick
+        .pick
+        pick db_close(db).
+          case stuck of _.
+            show "close".
+          case done of _.
+            show "closed".
+        .pick
+    .pick
+    hold conf = join_path(dir, "app.conf").
+    pick write(conf, "name=jt\n").
+      case stuck of problem.
+        show problem.
+      case done of _.
+        pick config_read(conf).
+          case stuck of problem.
+            show problem.
+          case done of text.
+            show text.
+        .pick
+    .pick
+.pick
+show hmac(bytes("key"), bytes("data")).
+job_push("later").
+pick job_pop().
+  case got of job.
+    show job.
+  case miss.
+    show "empty".
+.pick
+show secret_ok("pw", "salt", secret_hash("pw", "salt")).

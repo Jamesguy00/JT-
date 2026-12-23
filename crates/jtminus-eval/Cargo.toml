@@ -1,0 +1,18 @@
+[package]
+name = "jtminus-eval"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Tree-walk interpreter for JT-"
+
+[dependencies]
+flate2 = "1.1.11"
+jtminus-resolve = { path = "../jtminus-resolve" }
+jtminus-syntax = { path = "../jtminus-syntax" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.2"
+postgres = "0.19"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"

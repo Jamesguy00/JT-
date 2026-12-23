@@ -1,0 +1,54 @@
+promise Show.
+  task show (self) text.
+.Show
+form Point.
+  slot x: whole.
+  slot y: whole.
+.Point
+fulfill Show for Point.
+  task show (self) text.
+    "point".
+  .show
+.Show
+task present<T: Show>(value: T) text.
+  value's show().
+.present
+promise Next<T>.
+  task next (self) maybe of pair of T, Self.
+.Next
+form Count.
+  slot at: whole.
+  slot end: whole.
+.Count
+fulfill Next of whole for Count.
+  task next (self) maybe of pair of whole, Count.
+    ask self's at >= self's end.
+      miss.
+    else.
+      got of pair[self's at, Count with at: self's at + 1, end: self's end].
+    .ask
+  .next
+.Next
+error Problem.
+  arm Missing of text.
+.Problem
+task load() outcome of text, Problem.
+  fail Problem's Missing of "gone".
+.load
+hold point = Point with x: 1, y: 2.
+show present(point).
+hold count = Count with at: 0, end: 3.
+hold total = 0.
+each n in count.
+  redo total = total + n.
+.each
+show total.
+pick load().
+  case done of text.
+    show text.
+  case stuck of problem.
+    pick problem.
+      case Problem's Missing of message.
+        show message.
+    .pick
+.pick

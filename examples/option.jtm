@@ -1,0 +1,19 @@
+task first (items: list of whole) maybe of whole.
+  ask items == list[].
+    miss.
+  else.
+    got of items[0].
+  .ask
+.first
+pick first(list[4, 5]).
+  case got of n.
+    show n.
+  case miss.
+    show 0.
+.pick
+pick first(list[]).
+  case got of n.
+    show n.
+  case miss.
+    show 0.
+.pick

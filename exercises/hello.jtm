@@ -1,0 +1,9 @@
+note The greeting is filled in. Change it, then run `jtminus test exercises/hello.jtm`.
+
+task greeting () text.
+  yield "hello".
+.greeting
+
+task test_greeting ().
+  assert(greeting() == "hello").
+.test_greeting

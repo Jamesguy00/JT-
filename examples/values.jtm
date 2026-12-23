@@ -1,0 +1,27 @@
+task add (x: whole, y: whole) whole.
+  x + y.
+.add
+form Pair.
+  slot left: whole.
+  slot right: whole.
+  task total (self) whole.
+    self's left + self's right.
+  .total
+.Pair
+hold twice = add.
+show twice(20, 22).
+hold pair = Pair with left: 10, right: 5.
+hold total = pair's total.
+show total().
+hold id = task <T>(x: T) T.
+  x.
+.task
+show id(7).
+show "a" < "b".
+show "b" <= "b".
+hold words = table["b": 1, "a": 2].
+hold seen = "".
+each key in words.
+  redo seen = seen + key.
+.each
+show seen.

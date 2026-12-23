@@ -1,0 +1,1901 @@
+note A JT- compiler written in JT-.
+note With no arguments it runs a small program and prints the result.
+note `jtminus run examples/selfhost.jtm -- file.jtm` runs that file on this VM.
+note The subset is tasks, hold, redo, show, yield, ask, repeat, each, lists,
+note text, and the calls len, push, text, whole, and contains.
+
+form Token.
+  slot kind: text.
+  slot text: text.
+.Token
+
+form Node.
+  slot kind: text.
+  slot text: text.
+  slot kids: list of whole.
+.Node
+
+form Val.
+  slot kind: text.
+  slot n: whole.
+  slot s: text.
+  slot items: list of Val.
+.Val
+
+form Parse.
+  slot tokens: list of Token.
+  slot at: whole.
+  slot nodes: list of Node.
+  slot error: text.
+  slot ranges: flag.
+.Parse
+
+form Bind.
+  slot name: text.
+  slot value: Val.
+.Bind
+
+form Frame.
+  slot binds: list of Bind.
+  slot code: list of text.
+  slot ip: whole.
+  slot stack: list of Val.
+.Frame
+
+form Machine.
+  slot tasks: list of Node.
+  slot nodes: list of Node.
+  slot frames: list of Frame.
+  slot output: text.
+  slot error: text.
+  slot steps: whole.
+  slot forms: list of Node.
+  slot given: list of text.
+  slot codes: list of list of text.
+.Machine
+
+task is_digit (ch: text) flag.
+  contains("0123456789", ch).
+.is_digit
+
+task is_letter (ch: text) flag.
+  contains("abcdefghijklmnopqrstuvwxyz", ch) || contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch) || ch == "_".
+.is_letter
+
+task digit (ch: text) whole.
+  hold digits = "0123456789".
+  hold i = 0.
+  repeat while i < len(digits).
+    ask digits[i] == ch.
+      yield i.
+    .ask
+    redo i = i + 1.
+  .repeat
+  0.
+.digit
+
+task token (kind: text, text: text) Token.
+  Token with kind: kind, text: text.
+.token
+
+task lex (source: text) list of Token.
+  hold tokens: list of Token = list[].
+  hold i = 0.
+  repeat while i < len(source).
+    hold ch = source[i].
+    ask ch == " " || ch == "\n" || ch == "\r" || ch == "\t".
+      redo i = i + 1.
+    else ask ch == "n" && i + 4 <= len(source) && source[i..i + 4] == "note".
+      ask i + 4 == len(source) || !is_letter(source[i + 4]) && !is_digit(source[i + 4]).
+        redo i = i + 4.
+        repeat while i < len(source) && source[i] != "\n".
+          redo i = i + 1.
+        .repeat
+      else.
+        hold start = i.
+        redo i = i + 1.
+        repeat while i < len(source) && (is_letter(source[i]) || is_digit(source[i])).
+          redo i = i + 1.
+        .repeat
+        redo tokens = push(tokens, token("name", source[start..i])).
+      .ask
+    else ask is_letter(ch).
+      hold start = i.
+      redo i = i + 1.
+      repeat while i < len(source) && (is_letter(source[i]) || is_digit(source[i])).
+        redo i = i + 1.
+      .repeat
+      redo tokens = push(tokens, token("name", source[start..i])).
+    else ask is_digit(ch).
+      hold start = i.
+      redo i = i + 1.
+      repeat while i < len(source) && is_digit(source[i]).
+        redo i = i + 1.
+      .repeat
+      ask i + 1 < len(source) && source[i] == "." && is_digit(source[i + 1]).
+        redo i = i + 1.
+        repeat while i < len(source) && is_digit(source[i]).
+          redo i = i + 1.
+        .repeat
+        redo tokens = push(tokens, token("real", source[start..i])).
+      else.
+        redo tokens = push(tokens, token("whole", source[start..i])).
+      .ask
+    else ask ch == "\"".
+      redo i = i + 1.
+      hold text = "".
+      repeat while i < len(source) && source[i] != "\"".
+        ask source[i] == "\\" && i + 1 < len(source).
+          hold esc = source[i + 1].
+          ask esc == "n".
+            redo text = text + "\n".
+          else ask esc == "t".
+            redo text = text + "\t".
+          else ask esc == "r".
+            redo text = text + "\r".
+          else.
+            redo text = text + esc.
+          .ask
+          .ask
+          .ask
+          redo i = i + 2.
+        else.
+          redo text = text + source[i].
+          redo i = i + 1.
+        .ask
+      .repeat
+      ask i < len(source).
+        redo i = i + 1.
+      .ask
+      redo tokens = push(tokens, token("text", text)).
+    else ask i + 1 < len(source) && (source[i..i + 2] == "==" || source[i..i + 2] == "!=" || source[i..i + 2] == "<=" || source[i..i + 2] == ">=" || source[i..i + 2] == "&&" || source[i..i + 2] == "||" || source[i..i + 2] == ".." || source[i..i + 2] == "'s").
+      redo tokens = push(tokens, token("sym", source[i..i + 2])).
+      redo i = i + 2.
+    else ask ch == "." && i + 1 < len(source) && is_letter(source[i + 1]).
+      hold start = i.
+      redo i = i + 1.
+      repeat while i < len(source) && (is_letter(source[i]) || is_digit(source[i])).
+        redo i = i + 1.
+      .repeat
+      redo tokens = push(tokens, token("close", source[start..i])).
+    else.
+      redo tokens = push(tokens, token("sym", ch)).
+      redo i = i + 1.
+    .ask
+    .ask
+    .ask
+    .ask
+    .ask
+    .ask
+    .ask
+  .repeat
+  push(tokens, token("end", "")).
+.lex
+
+task peek (p: Parse) Token.
+  ask p's at < len(p's tokens).
+    yield p's tokens[p's at].
+  .ask
+  token("end", "").
+.peek
+
+task bump (p: Parse) Parse.
+  redo p's at = p's at + 1.
+  p.
+.bump
+
+task add (p: Parse, kind: text, text: text, kids: list of whole) Parse.
+  redo p's nodes = push(p's nodes, Node with kind: kind, text: text, kids: kids).
+  p.
+.add
+
+task last (p: Parse) whole.
+  len(p's nodes) - 1.
+.last
+
+task fail_parse (p: Parse, message: text) Parse.
+  ask p's error == "".
+    redo p's error = message.
+  .ask
+  p.
+.fail_parse
+
+task eat (p: Parse, kind: text, word: text) Parse.
+  hold tok = peek(p).
+  ask tok's kind == kind && tok's text == word.
+    yield bump(p).
+  .ask
+  fail_parse(p, "expected " + word + " at " + text(p's at) + " near " + peek(p)'s text).
+.eat
+
+task parse_expr (p: Parse) Parse.
+  parse_or(p).
+.parse_expr
+
+task parse_or (p: Parse) Parse.
+  redo p = parse_and(p).
+  repeat while peek(p)'s kind == "sym" && peek(p)'s text == "||".
+    redo p = bump(p).
+    hold left = last(p).
+    redo p = parse_and(p).
+    redo p = add(p, "bin", "||", list[left, last(p)]).
+  .repeat
+  p.
+.parse_or
+
+task parse_and (p: Parse) Parse.
+  redo p = parse_eq(p).
+  repeat while peek(p)'s kind == "sym" && peek(p)'s text == "&&".
+    redo p = bump(p).
+    hold left = last(p).
+    redo p = parse_eq(p).
+    redo p = add(p, "bin", "&&", list[left, last(p)]).
+  .repeat
+  p.
+.parse_and
+
+task parse_eq (p: Parse) Parse.
+  redo p = parse_cmp(p).
+  repeat while peek(p)'s kind == "sym" && (peek(p)'s text == "==" || peek(p)'s text == "!=").
+    hold op = peek(p)'s text.
+    redo p = bump(p).
+    hold left = last(p).
+    redo p = parse_cmp(p).
+    redo p = add(p, "bin", op, list[left, last(p)]).
+  .repeat
+  p.
+.parse_eq
+
+task parse_cmp (p: Parse) Parse.
+  redo p = parse_sum(p).
+  repeat while peek(p)'s kind == "sym" && (peek(p)'s text == "<" || peek(p)'s text == "<=" || peek(p)'s text == ">" || peek(p)'s text == ">=").
+    hold op = peek(p)'s text.
+    redo p = bump(p).
+    hold left = last(p).
+    redo p = parse_sum(p).
+    redo p = add(p, "bin", op, list[left, last(p)]).
+  .repeat
+  p.
+.parse_cmp
+
+task parse_sum (p: Parse) Parse.
+  redo p = parse_prod(p).
+  repeat while peek(p)'s kind == "sym" && (peek(p)'s text == "+" || peek(p)'s text == "-").
+    hold op = peek(p)'s text.
+    redo p = bump(p).
+    hold left = last(p).
+    redo p = parse_prod(p).
+    redo p = add(p, "bin", op, list[left, last(p)]).
+  .repeat
+  ask p's ranges && peek(p)'s kind == "sym" && peek(p)'s text == "..".
+    redo p = bump(p).
+    hold left = last(p).
+    redo p = parse_prod(p).
+    redo p = add(p, "bin", "..", list[left, last(p)]).
+  .ask
+  p.
+.parse_sum
+
+task parse_prod (p: Parse) Parse.
+  redo p = parse_unary(p).
+  repeat while peek(p)'s kind == "sym" && (peek(p)'s text == "*" || peek(p)'s text == "/" || peek(p)'s text == "%").
+    hold op = peek(p)'s text.
+    redo p = bump(p).
+    hold left = last(p).
+    redo p = parse_unary(p).
+    redo p = add(p, "bin", op, list[left, last(p)]).
+  .repeat
+  p.
+.parse_prod
+
+task parse_unary (p: Parse) Parse.
+  ask peek(p)'s kind == "sym" && (peek(p)'s text == "-" || peek(p)'s text == "!").
+    hold op = peek(p)'s text.
+    redo p = bump(p).
+    redo p = parse_unary(p).
+    redo p = add(p, "unary", op, list[last(p)]).
+    yield p.
+  .ask
+  parse_postfix(p).
+.parse_unary
+
+task parse_postfix (p: Parse) Parse.
+  redo p = parse_primary(p).
+  repeat while peek(p)'s kind == "sym" && (peek(p)'s text == "(" || peek(p)'s text == "[" || peek(p)'s text == "'s").
+    ask peek(p)'s kind == "sym" && peek(p)'s text == "(".
+      hold callee = last(p).
+      redo p = bump(p).
+      hold args: list of whole = list[].
+      ask peek(p)'s text != ")".
+        redo p = parse_expr(p).
+        redo args = push(args, last(p)).
+        repeat while peek(p)'s text == ",".
+          redo p = bump(p).
+          redo p = parse_expr(p).
+          redo args = push(args, last(p)).
+        .repeat
+      .ask
+      redo p = eat(p, "sym", ")").
+      note The call node stores the callee, then each argument.
+      hold kids = list[callee].
+      hold i = 0.
+      repeat while i < len(args).
+        redo kids = push(kids, args[i]).
+        redo i = i + 1.
+      .repeat
+      redo p = add(p, "call", "", kids).
+    else ask peek(p)'s kind == "sym" && peek(p)'s text == "[".
+      hold target = last(p).
+      redo p = bump(p).
+      hold saved = p's ranges.
+      redo p's ranges = no.
+      ask peek(p)'s text == "..".
+        redo p = bump(p).
+        redo p's ranges = saved.
+        redo p = parse_expr(p).
+        redo p = add(p, "slice", "", list[target, last(p)]).
+      else.
+        redo p = parse_expr(p).
+        redo p's ranges = saved.
+        hold start = last(p).
+        hold start_node = p's nodes[start].
+        ask start_node's kind == "bin" && start_node's text == "..".
+          redo p = add(p, "slice_range", "", list[target, start_node's kids[0], start_node's kids[1]]).
+        else ask peek(p)'s text == "..".
+          redo p = bump(p).
+          ask peek(p)'s text == "]".
+            redo p = add(p, "slice_from", "", list[target, start]).
+          else.
+            redo p = parse_expr(p).
+            redo p = add(p, "slice_range", "", list[target, start, last(p)]).
+          .ask
+        else.
+          redo p = add(p, "index", "", list[target, start]).
+        .ask
+        .ask
+      .ask
+      redo p = eat(p, "sym", "]").
+    else.
+      hold target = last(p).
+      redo p = bump(p).
+      hold field = peek(p)'s text.
+      redo p = bump(p).
+      redo p = add(p, "field", field, list[target]).
+    .ask
+    .ask
+  .repeat
+  p.
+.parse_postfix
+
+task parse_primary (p: Parse) Parse.
+  hold tok = peek(p).
+  ask tok's kind == "whole".
+    redo p = bump(p).
+    yield add(p, "whole", tok's text, list[]).
+  .ask
+  ask tok's kind == "text".
+    redo p = bump(p).
+    yield add(p, "text", tok's text, list[]).
+  .ask
+  ask tok's text == "yes" || tok's text == "no".
+    redo p = bump(p).
+    yield add(p, "flag", tok's text, list[]).
+  .ask
+  ask tok's text == "none".
+    redo p = bump(p).
+    yield add(p, "none", "", list[]).
+  .ask
+  ask tok's text == "list" && p's at + 1 < len(p's tokens) && p's tokens[p's at + 1]'s text == "[".
+    redo p = bump(bump(p)).
+    hold kids: list of whole = list[].
+    ask peek(p)'s text != "]".
+      redo p = parse_expr(p).
+      redo kids = push(kids, last(p)).
+      repeat while peek(p)'s text == ",".
+        redo p = bump(p).
+        redo p = parse_expr(p).
+        redo kids = push(kids, last(p)).
+      .repeat
+    .ask
+    redo p = eat(p, "sym", "]").
+    yield add(p, "list", "", kids).
+  .ask
+  ask tok's kind == "sym" && tok's text == "(" .
+    redo p = bump(p).
+    redo p = parse_expr(p).
+    yield eat(p, "sym", ")").
+  .ask
+  ask tok's kind == "name".
+    redo p = bump(p).
+    ask peek(p)'s text == "with".
+      redo p = bump(p).
+      hold kids: list of whole = list[].
+      repeat while peek(p)'s kind == "name" && p's at + 1 < len(p's tokens) && p's tokens[p's at + 1]'s text == ":".
+        redo kids = push(kids, len(p's nodes)).
+        redo p = add(p, "name", peek(p)'s text, list[]).
+        redo p = bump(p).
+        redo p = eat(p, "sym", ":").
+        redo p = parse_expr(p).
+        redo kids = push(kids, last(p)).
+        ask peek(p)'s text == ",".
+          redo p = bump(p).
+        .ask
+      .repeat
+      yield add(p, "formlit", tok's text, kids).
+    .ask
+    yield add(p, "name", tok's text, list[]).
+  .ask
+  fail_parse(p, "expected a value at " + text(p's at) + " near " + peek(p)'s text).
+.parse_primary
+
+task at_end (p: Parse) flag.
+  peek(p)'s kind == "end" || peek(p)'s kind == "close" || peek(p)'s text == "else" || peek(p)'s text == "case".
+.at_end
+
+task parse_block (p: Parse) Parse.
+  hold kids: list of whole = list[].
+  repeat while p's error == "" && !at_end(p).
+    redo p = parse_sentence(p).
+    redo kids = push(kids, last(p)).
+  .repeat
+  add(p, "block", "", kids).
+.parse_block
+
+task parse_sentence (p: Parse) Parse.
+  hold word = peek(p)'s text.
+  ask word == "hold".
+    redo p = bump(p).
+    hold name = peek(p)'s text.
+    redo p = bump(p).
+    ask peek(p)'s text == ":".
+      repeat while peek(p)'s text != "=" && peek(p)'s kind != "end".
+        redo p = bump(p).
+      .repeat
+    .ask
+    redo p = eat(p, "sym", "=").
+    redo p = parse_expr(p).
+    hold value = last(p).
+    ask peek(p)'s text == ".".
+      redo p = bump(p).
+    .ask
+    yield add(p, "hold", name, list[value]).
+  .ask
+  ask word == "redo".
+    redo p = bump(p).
+    redo p = parse_postfix(p).
+    hold target = last(p).
+    redo p = eat(p, "sym", "=").
+    redo p = parse_expr(p).
+    hold value = last(p).
+    ask peek(p)'s text == ".".
+      redo p = bump(p).
+    .ask
+    yield add(p, "redo", "", list[target, value]).
+  .ask
+  ask word == "show".
+    redo p = bump(p).
+    redo p = parse_expr(p).
+    hold value = last(p).
+    ask peek(p)'s text == ".".
+      redo p = bump(p).
+    .ask
+    yield add(p, "show", "", list[value]).
+  .ask
+  ask word == "yield".
+    redo p = bump(p).
+    redo p = parse_expr(p).
+    hold value = last(p).
+    ask peek(p)'s text == ".".
+      redo p = bump(p).
+    .ask
+    yield add(p, "yield", "", list[value]).
+  .ask
+  ask word == "ask".
+    hold conds: list of whole = list[].
+    hold yeses: list of whole = list[].
+    hold no_block = 0 - 1.
+    hold more = yes.
+    repeat while more && p's error == "".
+      redo more = no.
+      redo p = bump(p).
+      redo p = parse_expr(p).
+      redo conds = push(conds, last(p)).
+      redo p = eat(p, "sym", ".").
+      redo p = parse_block(p).
+      redo yeses = push(yeses, last(p)).
+      ask peek(p)'s text == "else".
+        redo p = bump(p).
+        ask peek(p)'s text == "ask".
+          redo more = yes.
+        else.
+          redo p = eat(p, "sym", ".").
+          redo p = parse_block(p).
+          redo no_block = last(p).
+        .ask
+      .ask
+    .repeat
+    hold closes = 0.
+    repeat while closes < len(conds).
+      redo p = eat(p, "close", ".ask").
+      redo closes = closes + 1.
+    .repeat
+    hold built = no_block.
+    hold i = len(conds).
+    repeat while i > 0.
+      redo i = i - 1.
+      ask built < 0.
+        redo p = add(p, "ask", "", list[conds[i], yeses[i]]).
+      else.
+        redo p = add(p, "ask", "", list[conds[i], yeses[i], built]).
+      .ask
+      redo built = last(p).
+      ask i > 0.
+        redo p = add(p, "block", "", list[built]).
+        redo built = last(p).
+      .ask
+    .repeat
+    yield p.
+  .ask
+  ask word == "repeat".
+    redo p = bump(p).
+    redo p = eat(p, "name", "while").
+    redo p = parse_expr(p).
+    hold cond = last(p).
+    redo p = eat(p, "sym", ".").
+    redo p = parse_block(p).
+    hold body = last(p).
+    redo p = eat(p, "close", ".repeat").
+    yield add(p, "repeat", "", list[cond, body]).
+  .ask
+  ask word == "each".
+    redo p = bump(p).
+    hold name = peek(p)'s text.
+    redo p = bump(p).
+    redo p = eat(p, "name", "in").
+    redo p = parse_expr(p).
+    hold seq = last(p).
+    redo p = eat(p, "sym", ".").
+    redo p = parse_block(p).
+    hold body = last(p).
+    redo p = eat(p, "close", ".each").
+    yield add(p, "each", name, list[seq, body]).
+  .ask
+  ask word == "pick".
+    redo p = bump(p).
+    redo p = parse_expr(p).
+    hold subject = last(p).
+    redo p = eat(p, "sym", ".").
+    hold kids: list of whole = list[subject].
+    repeat while peek(p)'s text == "case".
+      redo p = bump(p).
+      hold branch = peek(p)'s text.
+      redo p = bump(p).
+      hold bound = "".
+      ask peek(p)'s text == "of".
+        redo p = bump(p).
+        redo bound = peek(p)'s text.
+        redo p = bump(p).
+      .ask
+      redo p = eat(p, "sym", ".").
+      redo p = parse_block(p).
+      hold body = last(p).
+      hold case_kids: list of whole = list[body].
+      ask bound != "".
+        redo case_kids = list[len(p's nodes), body].
+        redo p = add(p, "name", bound, list[]).
+      .ask
+      redo kids = push(kids, len(p's nodes)).
+      redo p = add(p, "case", branch, case_kids).
+    .repeat
+    redo p = eat(p, "close", ".pick").
+    yield add(p, "pick", "", kids).
+  .ask
+  ask word == "skip" || word == "leave".
+    redo p = bump(p).
+    ask peek(p)'s text == ".".
+      redo p = bump(p).
+    .ask
+    yield add(p, word, "", list[]).
+  .ask
+  redo p = parse_expr(p).
+  hold value = last(p).
+  ask peek(p)'s text == ".".
+    redo p = bump(p).
+  .ask
+  add(p, "expr", "", list[value]).
+.parse_sentence
+
+task parse_program (tokens: list of Token) Parse.
+  hold p = Parse with tokens: tokens, at: 0, nodes: list[], error: "", ranges: yes.
+  hold kids: list of whole = list[].
+  repeat while p's error == "" && peek(p)'s kind != "end".
+    ask peek(p)'s text == "form".
+      redo p = bump(p).
+      hold form_name = peek(p)'s text.
+      redo p = bump(p).
+      redo p = eat(p, "sym", ".").
+      hold slots: list of whole = list[].
+      repeat while peek(p)'s text == "slot".
+        redo p = bump(p).
+        redo slots = push(slots, len(p's nodes)).
+        redo p = add(p, "name", peek(p)'s text, list[]).
+        redo p = bump(p).
+        repeat while peek(p)'s text != "." && peek(p)'s kind != "end".
+          redo p = bump(p).
+        .repeat
+        redo p = eat(p, "sym", ".").
+      .repeat
+      redo p = eat(p, "close", "." + form_name).
+      redo p = add(p, "form", form_name, slots).
+      redo kids = push(kids, last(p)).
+    else ask peek(p)'s text == "task".
+      redo p = bump(p).
+      hold name = peek(p)'s text.
+      redo p = bump(p).
+      redo p = eat(p, "sym", "(").
+      hold params: list of whole = list[].
+      ask peek(p)'s text != ")".
+        redo params = push(params, len(p's nodes)).
+        redo p = add(p, "name", peek(p)'s text, list[]).
+        redo p = bump(p).
+        ask peek(p)'s text == ":".
+          repeat while peek(p)'s text != "," && peek(p)'s text != ")".
+            redo p = bump(p).
+          .repeat
+        .ask
+        repeat while peek(p)'s text == ",".
+          redo p = bump(p).
+          redo params = push(params, len(p's nodes)).
+          redo p = add(p, "name", peek(p)'s text, list[]).
+          redo p = bump(p).
+          ask peek(p)'s text == ":".
+            repeat while peek(p)'s text != "," && peek(p)'s text != ")".
+              redo p = bump(p).
+            .repeat
+          .ask
+        .repeat
+      .ask
+      redo p = eat(p, "sym", ")").
+      repeat while peek(p)'s text != "." && peek(p)'s kind != "end".
+        redo p = bump(p).
+      .repeat
+      redo p = eat(p, "sym", ".").
+      redo p = parse_block(p).
+      hold body = last(p).
+      redo p = eat(p, "close", "." + name).
+      redo params = push(params, body).
+      redo p = add(p, "task", name, params).
+      redo kids = push(kids, last(p)).
+    else.
+      redo p = parse_sentence(p).
+      redo kids = push(kids, last(p)).
+    .ask
+    .ask
+  .repeat
+  add(p, "program", "", kids).
+.parse_program
+
+task whole_of (text: text) whole.
+  hold n = 0.
+  hold i = 0.
+  hold sign = 1.
+  ask len(text) > 0 && text[0] == "-".
+    redo sign = 0 - 1.
+    redo i = 1.
+  .ask
+  repeat while i < len(text) && is_digit(text[i]).
+    redo n = n * 10 + digit(text[i]).
+    redo i = i + 1.
+  .repeat
+  n * sign.
+.whole_of
+
+task none_val () Val.
+  Val with kind: "none", n: 0, s: "", items: list[].
+.none_val
+
+task whole_val (n: whole) Val.
+  Val with kind: "whole", n: n, s: "", items: list[].
+.whole_val
+
+task text_val (s: text) Val.
+  Val with kind: "text", n: 0, s: s, items: list[].
+.text_val
+
+task flag_val (n: whole) Val.
+  Val with kind: "flag", n: n, s: "", items: list[].
+.flag_val
+
+task show_val (value: Val) text.
+  ask value's kind == "whole".
+    yield text(value's n).
+  .ask
+  ask value's kind == "text".
+    yield value's s.
+  .ask
+  ask value's kind == "flag".
+    ask value's n == 1.
+      yield "yes".
+    .ask
+    yield "no".
+  .ask
+  ask value's kind == "done" || value's kind == "stuck" || value's kind == "got".
+    ask len(value's items) == 0.
+      yield value's kind.
+    .ask
+    yield value's kind + " of " + show_val(value's items[0]).
+  .ask
+  ask value's kind == "miss".
+    yield "miss".
+  .ask
+  ask value's kind == "form".
+    hold out = value's s + " with".
+    hold i = 0.
+    repeat while i < len(value's items).
+      ask i > 0.
+        redo out = out + ",".
+      .ask
+      redo out = out + " " + show_val(value's items[i]).
+      redo i = i + 1.
+    .repeat
+    yield out.
+  .ask
+  ask value's kind == "list".
+    hold out = "list[".
+    hold i = 0.
+    repeat while i < len(value's items).
+      ask i > 0.
+        redo out = out + ", ".
+      .ask
+      redo out = out + show_val(value's items[i]).
+      redo i = i + 1.
+    .repeat
+    yield out + "]".
+  .ask
+  "none".
+.show_val
+
+task truth (value: Val) flag.
+  value's kind == "flag" && value's n == 1.
+.truth
+
+task find_task (m: Machine, name: text) whole.
+  hold i = 0.
+  repeat while i < len(m's tasks).
+    ask m's tasks[i]'s text == name.
+      yield i.
+    .ask
+    redo i = i + 1.
+  .repeat
+  0 - 1.
+.find_task
+
+task lookup (frame: Frame, name: text) Val.
+  hold i = len(frame's binds).
+  repeat while i > 0.
+    redo i = i - 1.
+    ask frame's binds[i]'s name == name.
+      yield frame's binds[i]'s value.
+    .ask
+  .repeat
+  none_val().
+.lookup
+
+task store (frame: Frame, name: text, value: Val) Frame.
+  hold i = len(frame's binds).
+  repeat while i > 0.
+    redo i = i - 1.
+    ask frame's binds[i]'s name == name.
+      hold binds = frame's binds.
+      hold bind = binds[i].
+      redo bind's value = value.
+      redo binds[i] = bind.
+      redo frame's binds = binds.
+      yield frame.
+    .ask
+  .repeat
+  redo frame's binds = push(frame's binds, Bind with name: name, value: value).
+  frame.
+.store
+
+task top (frame: Frame) Val.
+  ask len(frame's stack) == 0.
+    yield none_val().
+  .ask
+  frame's stack[len(frame's stack) - 1].
+.top
+
+task pop (frame: Frame) Frame.
+  ask len(frame's stack) > 0.
+    redo frame's stack = frame's stack[0..len(frame's stack) - 1].
+  .ask
+  frame.
+.pop
+
+task push_val (frame: Frame, value: Val) Frame.
+  redo frame's stack = push(frame's stack, value).
+  frame.
+.push_val
+
+task emit_expr (nodes: list of Node, id: whole, code: list of text) list of text.
+  hold ids: list of whole = list[id].
+  hold stages: list of whole = list[0].
+  hold skips: list of whole = list[].
+  repeat while len(ids) > 0.
+    hold top = len(ids) - 1.
+    hold current = ids[top].
+    hold stage = stages[top].
+    redo ids = ids[0..top].
+    redo stages = stages[0..top].
+    hold node = nodes[current].
+    hold short = node's kind == "bin" && (node's text == "&&" || node's text == "||").
+    ask short && stage == 0.
+      redo ids = push(ids, current).
+      redo stages = push(stages, 2).
+      redo ids = push(ids, node's kids[1]).
+      redo stages = push(stages, 0).
+      redo ids = push(ids, current).
+      redo stages = push(stages, 1).
+      redo ids = push(ids, node's kids[0]).
+      redo stages = push(stages, 0).
+    .ask
+    ask short && stage == 1 && node's text == "&&".
+      redo skips = push(skips, len(code)).
+      redo code = push(code, "jz 0").
+    .ask
+    ask short && stage == 1 && node's text == "||".
+      hold jump = len(code).
+      redo code = push(code, "jz 0").
+      redo code = push(code, "flag yes").
+      redo skips = push(skips, len(code)).
+      redo code = push(code, "jmp 0").
+      redo code[jump] = "jz " + text(len(code)).
+    .ask
+    ask short && stage == 2 && node's text == "&&".
+      hold jump = len(code).
+      redo code = push(code, "jmp 0").
+      hold miss_at = skips[len(skips) - 1].
+      redo skips = skips[0..len(skips) - 1].
+      redo code[miss_at] = "jz " + text(len(code)).
+      redo code = push(code, "flag no").
+      redo code[jump] = "jmp " + text(len(code)).
+    .ask
+    ask short && stage == 2 && node's text == "||".
+      hold jump = skips[len(skips) - 1].
+      redo skips = skips[0..len(skips) - 1].
+      redo code[jump] = "jmp " + text(len(code)).
+    .ask
+    ask stage == 0 && (node's kind == "whole" || node's kind == "text" || node's kind == "flag" || node's kind == "none" || node's kind == "name").
+      ask node's kind == "whole".
+        redo code = push(code, "whole " + node's text).
+      else ask node's kind == "text".
+        redo code = push(code, "text " + node's text).
+      else ask node's kind == "flag".
+        redo code = push(code, "flag " + node's text).
+      else ask node's kind == "none".
+        redo code = push(code, "none").
+      else.
+        redo code = push(code, "load " + node's text).
+      .ask
+      .ask
+      .ask
+      .ask
+    else ask stage == 0 && node's kind == "slice".
+      redo ids = push(ids, current).
+      redo stages = push(stages, 2).
+      redo ids = push(ids, node's kids[1]).
+      redo stages = push(stages, 0).
+      redo ids = push(ids, current).
+      redo stages = push(stages, 1).
+      redo ids = push(ids, node's kids[0]).
+      redo stages = push(stages, 0).
+    else ask stage == 1 && node's kind == "slice".
+      redo code = push(code, "whole 0").
+    else ask stage == 0 && !short.
+      redo ids = push(ids, current).
+      redo stages = push(stages, 1).
+      hold kids: list of whole = list[].
+      ask node's kind == "formlit".
+        hold fi = 0.
+        repeat while fi < len(node's kids).
+          redo kids = push(kids, node's kids[fi + 1]).
+          redo fi = fi + 2.
+        .repeat
+      else ask node's kind == "call".
+        hold i = 1.
+        repeat while i < len(node's kids).
+          redo kids = push(kids, node's kids[i]).
+          redo i = i + 1.
+        .repeat
+      else.
+        redo kids = node's kids.
+      .ask
+      .ask
+      hold k = len(kids).
+      repeat while k > 0.
+        redo k = k - 1.
+        redo ids = push(ids, kids[k]).
+        redo stages = push(stages, 0).
+      .repeat
+    else ask !short.
+      ask node's kind == "formlit".
+        hold label = "form " + node's text.
+        hold count = 0.
+        hold fi = 0.
+        repeat while fi < len(node's kids).
+          redo label = label + " " + nodes[node's kids[fi]]'s text.
+          redo count = count + 1.
+          redo fi = fi + 2.
+        .repeat
+        redo code = push(code, label + " " + text(count)).
+      else ask node's kind == "bin".
+        redo code = push(code, "bin " + node's text).
+      else ask node's kind == "unary".
+        redo code = push(code, "unary " + node's text).
+      else ask node's kind == "call".
+        hold callee = nodes[node's kids[0]].
+        redo code = push(code, "call " + callee's text + " " + text(len(node's kids) - 1)).
+      else ask node's kind == "index".
+        redo code = push(code, "index").
+      else ask node's kind == "list".
+        redo code = push(code, "list " + text(len(node's kids))).
+      else ask node's kind == "field".
+        redo code = push(code, "field " + node's text).
+      else ask node's kind == "slice".
+        redo code = push(code, "slice").
+      else ask node's kind == "slice_from".
+        redo code = push(code, "whole -1").
+        redo code = push(code, "slice").
+      else ask node's kind == "slice_range".
+        redo code = push(code, "slice").
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+    .ask
+    .ask
+    .ask
+    .ask
+    .ask
+  .repeat
+  code.
+.emit_expr
+
+task emit_block (nodes: list of Node, id: whole, code: list of text) list of text.
+  emit_block_flow(nodes, id, code, 0 - 1, 0 - 1).
+.emit_block
+
+task emit_block_flow (nodes: list of Node, id: whole, code: list of text, skip_to: whole, leave_to: whole) list of text.
+  hold node = nodes[id].
+  hold i = 0.
+  repeat while i < len(node's kids).
+    redo code = emit_stmt(nodes, node's kids[i], code, skip_to, leave_to).
+    redo i = i + 1.
+  .repeat
+  code.
+.emit_block_flow
+
+task emit_stmt (nodes: list of Node, id: whole, code: list of text, skip_to: whole, leave_to: whole) list of text.
+  hold node = nodes[id].
+  ask node's kind == "hold".
+    redo code = emit_expr(nodes, node's kids[0], code).
+    yield push(code, "store " + node's text).
+  .ask
+  ask node's kind == "show".
+    redo code = emit_expr(nodes, node's kids[0], code).
+    yield push(code, "show").
+  .ask
+  ask node's kind == "yield".
+    redo code = emit_expr(nodes, node's kids[0], code).
+    yield push(code, "yield").
+  .ask
+  ask node's kind == "expr".
+    redo code = emit_expr(nodes, node's kids[0], code).
+    yield push(code, "drop").
+  .ask
+  ask node's kind == "redo".
+    hold target = nodes[node's kids[0]].
+    ask target's kind == "name".
+      redo code = emit_expr(nodes, node's kids[1], code).
+      yield push(code, "store " + target's text).
+    .ask
+    ask target's kind == "index".
+      hold base = nodes[target's kids[0]].
+      redo code = emit_expr(nodes, target's kids[1], code).
+      redo code = emit_expr(nodes, node's kids[1], code).
+      yield push(code, "setindex " + base's text).
+    .ask
+    ask target's kind == "field".
+      hold base = nodes[target's kids[0]].
+      redo code = emit_expr(nodes, node's kids[1], code).
+      yield push(code, "setfield " + base's text + " " + target's text).
+    .ask
+  .ask
+  ask node's kind == "ask".
+    redo code = emit_expr(nodes, node's kids[0], code).
+    hold jump = len(code).
+    redo code = push(code, "jz 0").
+    redo code = emit_block_flow(nodes, node's kids[1], code, skip_to, leave_to).
+    ask len(node's kids) == 3.
+      hold jump2 = len(code).
+      redo code = push(code, "jmp 0").
+      redo code[jump] = "jz " + text(len(code)).
+      redo code = emit_block_flow(nodes, node's kids[2], code, skip_to, leave_to).
+      redo code[jump2] = "jmp " + text(len(code)).
+    else.
+      redo code[jump] = "jz " + text(len(code)).
+    .ask
+    yield code.
+  .ask
+  ask node's kind == "repeat".
+    hold start = len(code).
+    redo code = emit_expr(nodes, node's kids[0], code).
+    hold jump = len(code).
+    redo code = push(code, "jz 0").
+    hold tag = len(code).
+    redo code = emit_block_flow(nodes, node's kids[1], code, start, tag).
+    redo code = push(code, "jmp " + text(start)).
+    redo code[jump] = "jz " + text(len(code)).
+    redo code = patch_leave(code, tag).
+    yield code.
+  .ask
+  ask node's kind == "each".
+    redo code = emit_expr(nodes, node's kids[0], code).
+    redo code = push(code, "iter").
+    hold start = len(code).
+    redo code = push(code, "next " + node's text + " 0").
+    hold tag = len(code).
+    redo code = emit_block_flow(nodes, node's kids[1], code, start, tag).
+    redo code = push(code, "jmp " + text(start)).
+    redo code[start] = "next " + node's text + " " + text(len(code)).
+    redo code = patch_leave(code, tag).
+    yield code.
+  .ask
+  ask node's kind == "pick".
+    redo code = emit_expr(nodes, node's kids[0], code).
+    hold temp = "__pick" + text(id).
+    redo code = push(code, "store " + temp).
+    hold ends: list of whole = list[].
+    hold ci = 1.
+    repeat while ci < len(node's kids).
+      hold branch = nodes[node's kids[ci]].
+      redo code = push(code, "load " + temp).
+      redo code = push(code, "arm " + branch's text).
+      hold jump = len(code).
+      redo code = push(code, "jz 0").
+      ask len(branch's kids) == 2.
+        redo code = push(code, "load " + temp).
+        redo code = push(code, "payload").
+        redo code = push(code, "store " + nodes[branch's kids[0]]'s text).
+        redo code = emit_block_flow(nodes, branch's kids[1], code, skip_to, leave_to).
+      else.
+        redo code = emit_block_flow(nodes, branch's kids[0], code, skip_to, leave_to).
+      .ask
+      redo ends = push(ends, len(code)).
+      redo code = push(code, "jmp 0").
+      redo code[jump] = "jz " + text(len(code)).
+      redo ci = ci + 1.
+    .repeat
+    hold ei = 0.
+    repeat while ei < len(ends).
+      redo code[ends[ei]] = "jmp " + text(len(code)).
+      redo ei = ei + 1.
+    .repeat
+    yield code.
+  .ask
+  ask node's kind == "skip".
+    yield push(code, "jmp " + text(skip_to)).
+  .ask
+  ask node's kind == "leave".
+    yield push(code, "jmp leave" + text(leave_to)).
+  .ask
+  code.
+.emit_stmt
+
+task emit_place (nodes: list of Node, id: whole, code: list of text) list of text.
+  hold node = nodes[id].
+  ask node's kind == "name".
+    yield push(code, "load " + node's text).
+  .ask
+  ask node's kind == "field".
+    redo code = emit_place(nodes, node's kids[0], code).
+    yield push(code, "field " + node's text).
+  .ask
+  ask node's kind == "index".
+    redo code = emit_place(nodes, node's kids[0], code).
+    redo code = emit_expr(nodes, node's kids[1], code).
+    yield push(code, "index").
+  .ask
+  code.
+.emit_place
+
+task emit_task (nodes: list of Node, body: whole) list of text.
+  hold block = nodes[body].
+  hold code: list of text = list[].
+  ask len(block's kids) == 0.
+    yield push(push(code, "text "), "yield").
+  .ask
+  hold i = 0.
+  repeat while i + 1 < len(block's kids).
+    redo code = emit_stmt(nodes, block's kids[i], code, 0 - 1, 0 - 1).
+    redo i = i + 1.
+  .repeat
+  hold last_id = block's kids[len(block's kids) - 1].
+  hold last_node = nodes[last_id].
+  ask last_node's kind == "expr".
+    redo code = emit_expr(nodes, last_node's kids[0], code).
+  else ask last_node's kind == "ask".
+    redo code = emit_ask_value(nodes, last_id, code).
+  else.
+    redo code = emit_stmt(nodes, last_id, code, 0 - 1, 0 - 1).
+    redo code = push(code, "text ").
+  .ask
+  .ask
+  push(code, "yield").
+.emit_task
+
+task emit_ask_value (nodes: list of Node, id: whole, code: list of text) list of text.
+  hold node = nodes[id].
+  redo code = emit_expr(nodes, node's kids[0], code).
+  hold jump = len(code).
+  redo code = push(code, "jz 0").
+  redo code = emit_value_block(nodes, node's kids[1], code).
+  hold jump2 = len(code).
+  redo code = push(code, "jmp 0").
+  redo code[jump] = "jz " + text(len(code)).
+  ask len(node's kids) == 3.
+    redo code = emit_value_block(nodes, node's kids[2], code).
+  else.
+    redo code = push(code, "text ").
+  .ask
+  redo code[jump2] = "jmp " + text(len(code)).
+  code.
+.emit_ask_value
+
+task emit_value_block (nodes: list of Node, id: whole, code: list of text) list of text.
+  hold block = nodes[id].
+  ask len(block's kids) == 0.
+    yield push(code, "text ").
+  .ask
+  hold i = 0.
+  repeat while i + 1 < len(block's kids).
+    redo code = emit_stmt(nodes, block's kids[i], code, 0 - 1, 0 - 1).
+    redo i = i + 1.
+  .repeat
+  hold last_id = block's kids[len(block's kids) - 1].
+  hold last_node = nodes[last_id].
+  ask last_node's kind == "expr".
+    yield emit_expr(nodes, last_node's kids[0], code).
+  .ask
+  ask last_node's kind == "ask".
+    yield emit_ask_value(nodes, last_id, code).
+  .ask
+  redo code = emit_stmt(nodes, last_id, code, 0 - 1, 0 - 1).
+  push(code, "text ").
+.emit_value_block
+
+task patch_leave (code: list of text, tag: whole) list of text.
+  hold mark = "jmp leave" + text(tag).
+  hold dest = "jmp " + text(len(code)).
+  hold i = 0.
+  repeat while i < len(code).
+    ask code[i] == mark.
+      redo code[i] = dest.
+    .ask
+    redo i = i + 1.
+  .repeat
+  code.
+.patch_leave
+
+task compile (nodes: list of Node, program: whole) list of text.
+  hold code: list of text = list[].
+  hold node = nodes[program].
+  hold i = 0.
+  repeat while i < len(node's kids).
+    hold kid = nodes[node's kids[i]].
+    ask kid's kind != "task" && kid's kind != "form".
+      redo code = emit_stmt(nodes, node's kids[i], code, 0 - 1, 0 - 1).
+    .ask
+    redo i = i + 1.
+  .repeat
+  push(code, "halt").
+.compile
+
+task slice_text (text: text, start: whole, end: whole) text.
+  ask start < 0.
+    redo start = 0.
+  .ask
+  ask end > len(text).
+    redo end = len(text).
+  .ask
+  ask start >= end.
+    yield "".
+  .ask
+  text[start..end].
+.slice_text
+
+task apply_bin (op: text, left: Val, right: Val) Val.
+  ask op == "+" && left's kind == "text".
+    yield text_val(left's s + right's s).
+  .ask
+  ask op == "+".
+    yield whole_val(left's n + right's n).
+  .ask
+  ask op == "-".
+    yield whole_val(left's n - right's n).
+  .ask
+  ask op == "*".
+    yield whole_val(left's n * right's n).
+  .ask
+  ask op == "/".
+    yield whole_val(left's n / right's n).
+  .ask
+  ask op == "%".
+    yield whole_val(left's n % right's n).
+  .ask
+  ask op == "==".
+    ask left's kind == "text".
+      yield flag_val(yes_no(left's s == right's s)).
+    .ask
+    yield flag_val(yes_no(left's n == right's n && left's kind == right's kind)).
+  .ask
+  ask op == "!=".
+    ask left's kind == "text".
+      yield flag_val(yes_no(left's s != right's s)).
+    .ask
+    yield flag_val(yes_no(left's n != right's n || left's kind != right's kind)).
+  .ask
+  ask op == "<".
+    ask left's kind == "text".
+      yield flag_val(yes_no(left's s < right's s)).
+    .ask
+    yield flag_val(yes_no(left's n < right's n)).
+  .ask
+  ask op == "<=".
+    yield flag_val(yes_no(left's n <= right's n)).
+  .ask
+  ask op == ">".
+    yield flag_val(yes_no(left's n > right's n)).
+  .ask
+  ask op == ">=".
+    yield flag_val(yes_no(left's n >= right's n)).
+  .ask
+  ask op == "&&".
+    yield flag_val(yes_no(truth(left) && truth(right))).
+  .ask
+  ask op == "||".
+    yield flag_val(yes_no(truth(left) || truth(right))).
+  .ask
+  ask op == "..".
+    hold items: list of Val = list[].
+    hold n = left's n.
+    repeat while n < right's n.
+      redo items = push(items, whole_val(n)).
+      redo n = n + 1.
+    .repeat
+    yield Val with kind: "list", n: 0, s: "", items: items.
+  .ask
+  none_val().
+.apply_bin
+
+task yes_no (bit: flag) whole.
+  ask bit.
+    yield 1.
+  .ask
+  0.
+.yes_no
+
+task call_builtin (name: text, args: list of Val) Val.
+  ask name == "len" && len(args) == 1.
+    ask args[0]'s kind == "text".
+      yield whole_val(len(args[0]'s s)).
+    .ask
+    yield whole_val(len(args[0]'s items)).
+  .ask
+  ask name == "push" && len(args) == 2.
+    hold items = push(args[0]'s items, args[1]).
+    yield Val with kind: "list", n: 0, s: "", items: items.
+  .ask
+  ask name == "text" && len(args) == 1.
+    yield text_val(show_val(args[0])).
+  .ask
+  ask name == "whole" && len(args) == 1.
+    ask args[0]'s kind == "text".
+      yield whole_val(whole_of(args[0]'s s)).
+    .ask
+    yield whole_val(args[0]'s n).
+  .ask
+  ask name == "contains" && len(args) == 2.
+    yield flag_val(yes_no(contains(args[0]'s s, args[1]'s s))).
+  .ask
+  none_val().
+.call_builtin
+
+task call_host (m: Machine, name: text, args: list of Val) Val.
+  ask name == "args".
+    hold items: list of Val = list[].
+    hold i = 0.
+    repeat while i < len(m's given).
+      redo items = push(items, text_val(m's given[i])).
+      redo i = i + 1.
+    .repeat
+    yield Val with kind: "list", n: 0, s: "", items: items.
+  .ask
+  ask name == "read" && len(args) == 1.
+    hold answer = Val with kind: "stuck", n: 0, s: "", items: list[text_val("read failed")].
+    pick read(args[0]'s s).
+      case done of source.
+        redo answer = Val with kind: "done", n: 0, s: "", items: list[text_val(source)].
+      case stuck of problem.
+        redo answer = Val with kind: "stuck", n: 0, s: "", items: list[text_val(problem)].
+    .pick
+    yield answer.
+  .ask
+  call_builtin(name, args).
+.call_host
+
+task known_builtin (name: text) flag.
+  name == "len" || name == "push" || name == "text" || name == "whole" || name == "contains" || name == "args" || name == "read".
+.known_builtin
+
+task run_code (m: Machine) Machine.
+  repeat while m's error == "" && len(m's frames) > 0 && m's steps < 20000000.
+    redo m's steps = m's steps + 1.
+    hold fi = len(m's frames) - 1.
+    hold frame = m's frames[fi].
+    ask frame's ip >= len(frame's code).
+      redo m's frames = m's frames[0..fi].
+    else.
+      hold line = frame's code[frame's ip].
+      redo frame's ip = frame's ip + 1.
+      hold op = line.
+      hold arg = "".
+      hold sp = 0.
+      repeat while sp < len(line) && line[sp] != " ".
+        redo sp = sp + 1.
+      .repeat
+      ask sp < len(line).
+        redo op = line[0..sp].
+        redo arg = line[sp + 1..len(line)].
+      .ask
+      ask op == "whole".
+        redo frame = push_val(frame, whole_val(whole_of(arg))).
+      else ask op == "text".
+        redo frame = push_val(frame, text_val(arg)).
+      else ask op == "flag".
+        redo frame = push_val(frame, flag_val(yes_no(arg == "yes"))).
+      else ask op == "load".
+        redo frame = push_val(frame, lookup(frame, arg)).
+      else ask op == "store".
+        redo frame = store(frame, arg, top(frame)).
+        redo frame = pop(frame).
+      else ask op == "bin".
+        hold right = top(frame).
+        redo frame = pop(frame).
+        hold left = top(frame).
+        redo frame = pop(frame).
+        redo frame = push_val(frame, apply_bin(arg, left, right)).
+      else ask op == "unary".
+        hold value = top(frame).
+        redo frame = pop(frame).
+        ask arg == "-".
+          redo frame = push_val(frame, whole_val(0 - value's n)).
+        else.
+          redo frame = push_val(frame, flag_val(yes_no(!truth(value)))).
+        .ask
+      else ask op == "show".
+        redo m's output = m's output + show_val(top(frame)) + "\n".
+        redo frame = pop(frame).
+      else ask op == "drop".
+        redo frame = pop(frame).
+      else ask op == "jz".
+        hold value = top(frame).
+        redo frame = pop(frame).
+        ask !truth(value).
+          redo frame's ip = whole_of(arg).
+        .ask
+      else ask op == "jmp".
+        redo frame's ip = whole_of(arg).
+      else ask op == "list".
+        hold count = whole_of(arg).
+        hold items: list of Val = list[].
+        hold i = 0.
+        hold collected: list of Val = list[].
+        repeat while i < count.
+          redo collected = push(collected, top(frame)).
+          redo frame = pop(frame).
+          redo i = i + 1.
+        .repeat
+        redo i = count.
+        repeat while i > 0.
+          redo i = i - 1.
+          redo items = push(items, collected[i]).
+        .repeat
+        redo frame = push_val(frame, Val with kind: "list", n: 0, s: "", items: items).
+      else ask op == "index".
+        hold index = top(frame).
+        redo frame = pop(frame).
+        hold target = top(frame).
+        redo frame = pop(frame).
+        ask target's kind == "text".
+          ask index's n < 0 || index's n >= len(target's s).
+            redo m's error = "index out of bounds".
+          else.
+            redo frame = push_val(frame, text_val(target's s[index's n])).
+          .ask
+        else ask index's n < 0 || index's n >= len(target's items).
+          redo m's error = "index out of bounds".
+        else.
+          redo frame = push_val(frame, target's items[index's n]).
+        .ask
+        .ask
+      else ask op == "slice".
+        hold end = top(frame).
+        redo frame = pop(frame).
+        hold start = top(frame).
+        redo frame = pop(frame).
+        hold target = top(frame).
+        redo frame = pop(frame).
+        ask target's kind == "text".
+          hold stop = end's n.
+          ask stop < 0.
+            redo stop = len(target's s).
+          .ask
+          redo frame = push_val(frame, text_val(slice_text(target's s, start's n, stop))).
+        else.
+          hold items: list of Val = list[].
+          hold stop = end's n.
+          ask stop < 0.
+            redo stop = len(target's items).
+          .ask
+          hold i = start's n.
+          repeat while i < stop && i < len(target's items).
+            redo items = push(items, target's items[i]).
+            redo i = i + 1.
+          .repeat
+          redo frame = push_val(frame, Val with kind: "list", n: 0, s: "", items: items).
+        .ask
+      else ask op == "setfield".
+        hold cut = 0.
+        repeat while cut < len(arg) && arg[cut] != " ".
+          redo cut = cut + 1.
+        .repeat
+        hold name = arg[0..cut].
+        hold field = arg[cut + 1..len(arg)].
+        hold value = top(frame).
+        redo frame = pop(frame).
+        hold target = lookup(frame, name).
+        redo target = set_field(target, field, value, m's forms, m's nodes).
+        redo frame = store(frame, name, target).
+      else ask op == "setindex".
+        hold value = top(frame).
+        redo frame = pop(frame).
+        hold index = top(frame).
+        redo frame = pop(frame).
+        hold target = lookup(frame, arg).
+        ask index's n >= 0 && index's n < len(target's items).
+          hold items = target's items.
+          redo items[index's n] = value.
+          redo target's items = items.
+          redo frame = store(frame, arg, target).
+        else.
+          redo m's error = "index out of bounds".
+        .ask
+      else ask op == "iter".
+        hold seq = top(frame).
+        redo frame = pop(frame).
+        redo frame = push_val(frame, seq).
+        redo frame = push_val(frame, whole_val(0)).
+      else ask op == "next".
+        hold cut = 0.
+        repeat while cut < len(arg) && arg[cut] != " ".
+          redo cut = cut + 1.
+        .repeat
+        hold name = arg[0..cut].
+        hold dest = whole_of(arg[cut + 1..len(arg)]).
+        hold cursor = top(frame).
+        redo frame = pop(frame).
+        hold seq = top(frame).
+        hold size = len(seq's items).
+        ask seq's kind == "text".
+          redo size = len(seq's s).
+        .ask
+        ask cursor's n >= size.
+          redo frame = pop(frame).
+          redo frame's ip = dest.
+        else.
+          ask seq's kind == "text".
+            redo frame = store(frame, name, text_val(seq's s[cursor's n])).
+          else.
+            redo frame = store(frame, name, seq's items[cursor's n]).
+          .ask
+          redo frame = push_val(frame, whole_val(cursor's n + 1)).
+        .ask
+      else ask op == "call".
+        hold cut = 0.
+        repeat while cut < len(arg) && arg[cut] != " ".
+          redo cut = cut + 1.
+        .repeat
+        hold name = arg[0..cut].
+        hold count = whole_of(arg[cut + 1..len(arg)]).
+        hold args: list of Val = list[].
+        hold i = 0.
+        hold collected: list of Val = list[].
+        repeat while i < count.
+          redo collected = push(collected, top(frame)).
+          redo frame = pop(frame).
+          redo i = i + 1.
+        .repeat
+        redo i = count.
+        repeat while i > 0.
+          redo i = i - 1.
+          redo args = push(args, collected[i]).
+        .repeat
+        ask known_builtin(name).
+          redo frame = push_val(frame, call_host(m, name, args)).
+          hold frames = m's frames.
+          redo frames[fi] = frame.
+          redo m's frames = frames.
+        else.
+          hold task_index = find_task(m, name).
+          ask task_index < 0.
+            redo m's error = "unknown task " + name.
+          else ask len(m's frames) >= 64.
+            redo m's error = "call stack overflow".
+          else.
+            hold frames = m's frames.
+            redo frames[fi] = frame.
+            redo m's frames = frames.
+            hold found = m's tasks[task_index].
+            hold next = Frame with binds: list[], code: list[], ip: 0, stack: list[].
+            hold p = 0.
+            repeat while p + 1 < len(found's kids).
+              redo next = store(next, m's nodes[found's kids[p]]'s text, args[p]).
+              redo p = p + 1.
+            .repeat
+            redo next's code = m's codes[task_index].
+            redo m's frames = push(m's frames, next).
+            redo frame = next.
+            redo fi = len(m's frames) - 1.
+          .ask
+          .ask
+        .ask
+      else ask op == "yield".
+        hold value = top(frame).
+        redo m's frames = m's frames[0..fi].
+        ask len(m's frames) > 0.
+          hold caller = len(m's frames) - 1.
+          hold caller_frame = m's frames[caller].
+          redo caller_frame = push_val(caller_frame, value).
+          hold frames = m's frames.
+          redo frames[caller] = caller_frame.
+          redo m's frames = frames.
+        .ask
+        redo frame = Frame with binds: list[], code: list[], ip: 0, stack: list[].
+      else ask op == "halt".
+        redo m's frames = list[].
+      else ask op == "field".
+        hold value = top(frame).
+        redo frame = pop(frame).
+        redo frame = push_val(frame, field_of(value, arg, m's forms, m's nodes)).
+      else ask op == "none".
+        redo frame = push_val(frame, none_val()).
+      else ask op == "form".
+        redo frame = build_form(frame, arg, m's forms, m's nodes).
+      else ask op == "arm".
+        hold value = top(frame).
+        redo frame = pop(frame).
+        redo frame = push_val(frame, flag_val(yes_no(value's kind == arg))).
+      else ask op == "payload".
+        hold value = top(frame).
+        redo frame = pop(frame).
+        ask len(value's items) > 0.
+          redo frame = push_val(frame, value's items[0]).
+        else.
+          redo frame = push_val(frame, none_val()).
+        .ask
+      else.
+        redo m's error = "bad instruction " + op.
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      .ask
+      ask op != "call" && op != "yield" && op != "halt" && len(m's frames) > 0 && fi < len(m's frames).
+        hold frames = m's frames.
+        redo frames[fi] = frame.
+        redo m's frames = frames.
+      .ask
+    .ask
+  .repeat
+  ask m's steps >= 20000000 && m's error == "".
+    redo m's error = "step limit".
+  .ask
+  m.
+.run_code
+
+task slot_index (forms: list of Node, nodes: list of Node, form_name: text, field: text) whole.
+  hold i = 0.
+  repeat while i < len(forms).
+    ask forms[i]'s text == form_name.
+      hold s = 0.
+      repeat while s < len(forms[i]'s kids).
+        ask nodes[forms[i]'s kids[s]]'s text == field.
+          yield s.
+        .ask
+        redo s = s + 1.
+      .repeat
+    .ask
+    redo i = i + 1.
+  .repeat
+  0 - 1.
+.slot_index
+
+task build_form (frame: Frame, arg: text, forms: list of Node, nodes: list of Node) Frame.
+  hold parts: list of text = list[].
+  hold start = 0.
+  hold i = 0.
+  repeat while i <= len(arg).
+    ask i == len(arg) || arg[i] == " ".
+      redo parts = push(parts, arg[start..i]).
+      redo start = i + 1.
+    .ask
+    redo i = i + 1.
+  .repeat
+  hold form_name = parts[0].
+  hold count = whole_of(parts[len(parts) - 1]).
+  hold values: list of Val = list[].
+  hold n = 0.
+  repeat while n < count.
+    redo values = push(values, top(frame)).
+    redo frame = pop(frame).
+    redo n = n + 1.
+  .repeat
+  hold ordered: list of Val = list[].
+  hold schema = slot_count(forms, form_name).
+  ask schema < 0.
+    redo schema = count.
+  .ask
+  hold s = 0.
+  repeat while s < schema.
+    redo ordered = push(ordered, none_val()).
+    redo s = s + 1.
+  .repeat
+  redo n = 0.
+  repeat while n < count.
+    hold field = parts[1 + n].
+    hold index = slot_index(forms, nodes, form_name, field).
+    ask index < 0.
+      redo index = n.
+    .ask
+    hold value = values[count - 1 - n].
+    ask index < len(ordered).
+      redo ordered[index] = value.
+    .ask
+    redo n = n + 1.
+  .repeat
+  push_val(frame, Val with kind: "form", n: 0, s: form_name, items: ordered).
+.build_form
+
+task slot_count (forms: list of Node, form_name: text) whole.
+  hold i = 0.
+  repeat while i < len(forms).
+    ask forms[i]'s text == form_name.
+      yield len(forms[i]'s kids).
+    .ask
+    redo i = i + 1.
+  .repeat
+  0 - 1.
+.slot_count
+
+task set_field (value: Val, name: text, next: Val, forms: list of Node, nodes: list of Node) Val.
+  hold index = slot_index(forms, nodes, value's s, name).
+  ask value's kind == "form" && index >= 0 && index < len(value's items).
+    hold items = value's items.
+    redo items[index] = next.
+    redo value's items = items.
+  .ask
+  value.
+.set_field
+
+task field_of (value: Val, name: text, forms: list of Node, nodes: list of Node) Val.
+  hold index = slot_index(forms, nodes, value's s, name).
+  ask value's kind == "form" && index >= 0 && index < len(value's items).
+    yield value's items[index].
+  .ask
+  none_val().
+.field_of
+
+task check_program (nodes: list of Node, program: whole) text.
+  hold tasks: list of text = list[].
+  hold node = nodes[program].
+  hold i = 0.
+  repeat while i < len(node's kids).
+    hold kid = nodes[node's kids[i]].
+    ask kid's kind == "task".
+      redo tasks = push(tasks, kid's text).
+    .ask
+    redo i = i + 1.
+  .repeat
+  hold stack: list of whole = list[program].
+  repeat while len(stack) > 0.
+    hold id = stack[len(stack) - 1].
+    redo stack = stack[0..len(stack) - 1].
+    hold current = nodes[id].
+    ask current's kind == "call" && len(current's kids) > 0.
+      hold callee = nodes[current's kids[0]].
+      ask callee's kind == "name" && !known_builtin(callee's text) && !has_name(tasks, callee's text).
+        yield "unknown task " + callee's text.
+      .ask
+    .ask
+    hold k = 0.
+    repeat while k < len(current's kids).
+      redo stack = push(stack, current's kids[k]).
+      redo k = k + 1.
+    .repeat
+  .repeat
+  "".
+.check_program
+
+task has_name (names: list of text, name: text) flag.
+  hold i = 0.
+  repeat while i < len(names).
+    ask names[i] == name.
+      yield yes.
+    .ask
+    redo i = i + 1.
+  .repeat
+  no.
+.has_name
+
+task run_source (source: text, given: list of text) text.
+  hold parsed = parse_program(lex(source)).
+  ask parsed's error != "".
+    yield parsed's error + "\n".
+  .ask
+  hold program = last(parsed).
+  hold problem = check_program(parsed's nodes, program).
+  ask problem != "".
+    yield problem + "\n".
+  .ask
+  hold tasks: list of Node = list[].
+  hold forms: list of Node = list[].
+  hold node = parsed's nodes[program].
+  hold i = 0.
+  repeat while i < len(node's kids).
+    hold kid = parsed's nodes[node's kids[i]].
+    ask kid's kind == "task".
+      redo tasks = push(tasks, kid).
+    .ask
+    ask kid's kind == "form".
+      redo forms = push(forms, kid).
+    .ask
+    redo i = i + 1.
+  .repeat
+  hold codes: list of list of text = list[].
+  hold ti = 0.
+  repeat while ti < len(tasks).
+    hold body = tasks[ti]'s kids[len(tasks[ti]'s kids) - 1].
+    redo codes = push(codes, emit_task(parsed's nodes, body)).
+    redo ti = ti + 1.
+  .repeat
+  hold frame = Frame with binds: list[], code: compile(parsed's nodes, program), ip: 0, stack: list[].
+  hold machine = Machine with tasks: tasks, nodes: parsed's nodes, frames: list[frame], output: "", error: "", steps: 0, forms: forms, given: given, codes: codes.
+  redo machine = run_code(machine).
+  ask machine's error != "".
+    yield machine's output + machine's error + "\n".
+  .ask
+  machine's output.
+.run_source
+
+task emit_output (out: text).
+  ask out != "".
+    ask out[len(out) - 1] == "\n".
+      show out[0..len(out) - 1].
+    else.
+      show out.
+    .ask
+  .ask
+.emit_output
+
+task format_source (source: text) text.
+  hold tokens = lex(source).
+  hold out = "".
+  hold i = 0.
+  repeat while i < len(tokens) && tokens[i]'s kind != "end".
+    ask i > 0.
+      redo out = out + " ".
+    .ask
+    ask tokens[i]'s kind == "text".
+      redo out = out + "\"" + tokens[i]'s text + "\"".
+    else.
+      redo out = out + tokens[i]'s text.
+    .ask
+    ask tokens[i]'s text == "." || tokens[i]'s kind == "close".
+      redo out = out + "\n".
+    .ask
+    redo i = i + 1.
+  .repeat
+  out.
+.format_source
+
+hold given = args().
+ask len(given) == 0.
+  emit_output(run_source("show 20 + 22.\nshow 6 * 7.\n", list[])).
+else ask given[0] == "fmt".
+  pick read(given[1]).
+    case done of source.
+      show format_source(source).
+    case stuck of problem.
+      show problem.
+  .pick
+else ask given[0] == "code".
+  pick read(given[1]).
+    case done of source.
+      hold parsed = parse_program(lex(source)).
+      show parsed's error.
+      hold program = last(parsed).
+      hold lines = compile(parsed's nodes, program).
+      hold i = 0.
+      repeat while i < len(lines).
+        show text(i) + " " + lines[i].
+        redo i = i + 1.
+      .repeat
+    case stuck of problem.
+      show problem.
+  .pick
+else ask given[0] == "parse".
+  pick read(given[1]).
+    case done of source.
+      hold parsed = parse_program(lex(source)).
+      show parsed's error.
+      show text(parsed's at).
+    case stuck of problem.
+      show problem.
+  .pick
+else ask given[0] == "tokens".
+  pick read(given[1]).
+    case done of source.
+      show len(lex(source)).
+    case stuck of problem.
+      show problem.
+  .pick
+else.
+  pick read(given[0]).
+    case done of source.
+      emit_output(run_source(source, given[1..len(given)])).
+    case stuck of problem.
+      show problem.
+  .pick
+.ask
+.ask
+.ask
+.ask
+.ask

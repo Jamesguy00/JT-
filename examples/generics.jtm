@@ -1,0 +1,12 @@
+task id <T> (x: T) T.
+  x.
+.id
+form Box <T>.
+  slot value: T.
+  task get (self) T.
+    self's value.
+  .get
+.Box
+show id(7).
+hold b = Box with value: 4.
+show b's get().
