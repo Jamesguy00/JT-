@@ -87,6 +87,6 @@ These are the present gaps. The build order is in "Still to build".
 - `shared` is the visibility rule. `or back` only unwraps `maybe` and `outcome`. A promise method is a call, `value's show()`, not a task value.
 - `jtminus run` uses the bytecode VM. The tree walk stays in the tests that compare the two. `jtminus lsp` completes names, jumps to definitions in the same file, and highlights Seal tokens. `jtminus fmt` keeps `note` comments that sit outside strings and reprints the rest in a stable layout.
 - A form field is resolved from the value's known shape. Annotate a `hold` when the value comes back from `outcome`, as `examples/tiny.jtm` does with `hold step: Step`.
-- The JT- compiler and virtual machine are the Rust crates. `examples/tiny.jtm` is a separate interpreter that those crates run.
+- The Rust bytecode VM is the reference engine. `examples/selfhost.jtm` compiles a documented subset. `examples/tiny.jtm` is a separate interpreter that the Rust crates run.
 - A chunk that prints and then fails still prints. Bindings from that chunk are discarded.
 - The REPL prints `> ` before each read, including once more when input ends.

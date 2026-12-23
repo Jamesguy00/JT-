@@ -1,19 +1,58 @@
 note A chat sample. With no arguments it prints `chat` and exits, so the
 note example suite can run it. `jtminus run examples/chat.jtm -- serve 7380`
 note listens on that port. A browser page posts a prompt. When
-note `JTMINUS_MODEL_URL` is set, the reply comes from that hosted model.
-note Otherwise the sample echoes the prompt.
+note `JTMINUS_MODEL_URL` is set, the reply is read from that hosted model as a
+note stream. Otherwise the sample echoes the prompt.
 
 task page() text.
   yield "<!doctype html><title>JT- chat</title><h1>JT- chat</h1><form method=post action=/ask><input name=prompt><button>Send</button></form>".
 .page
 
+task piece(event: text) text.
+  ask event == "[DONE]".
+    yield "".
+  .ask
+  ask contains(event, "{{").
+    pick json_get(event, "choices.0.delta.content").
+      case done of text.
+        yield text.
+      case stuck of _.
+        pick json_get(event, "choices.0.message.content").
+          case done of text.
+            yield text.
+          case stuck of _.
+            yield "".
+        .pick
+    .pick
+  else.
+    yield event.
+  .ask
+.piece
+
 task answer(prompt: text) text.
-  pick model_reply(prompt).
-    case done of text.
-      yield text.
+  pick model_stream(prompt).
     case stuck of _.
       yield prompt.
+    case done of stream.
+      hold reply = "".
+      hold more = yes.
+      repeat while more.
+        pick sse_next(stream).
+          case stuck of _.
+            redo more = no.
+          case done of event.
+            ask event == "".
+              redo more = no.
+            else.
+              redo reply = reply + piece(event).
+            .ask
+        .pick
+      .repeat
+      ask reply == "".
+        yield prompt.
+      else.
+        yield reply.
+      .ask
   .pick
 .answer
 

@@ -10,4 +10,5 @@
 | `examples/tiny.jtm` | A small language written in JT- |
 | `examples/error.jtm` | A runtime error with a help line |
 | `examples/apps.jtm` | SQLite, config, and a job |
-| `examples/chat.jtm` | A chat page and a hosted model |
+| `examples/chat.jtm` | A chat page that streams a hosted model |
+| `examples/selfhost.jtm` | A JT- compiler for a documented subset |

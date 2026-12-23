@@ -960,6 +960,8 @@ fn escape(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '{' => out.push_str("{{"),
+            '}' => out.push_str("}}"),
             other => out.push(other),
         }
     }
@@ -1019,5 +1021,12 @@ mod tests {
         assert_eq!(format_source(&once).unwrap(), once);
         let nested = format_source("show (1 + 2) * 3.\n").unwrap();
         assert!(nested.contains("(1 + 2) * 3"), "{nested}");
+    }
+
+    #[test]
+    fn formatting_keeps_a_literal_brace() {
+        let once = format_source("show \"{{\".\n").unwrap();
+        assert!(once.contains("\"{{\""), "{once}");
+        assert_eq!(format_source(&once).unwrap(), once);
     }
 }

@@ -48,6 +48,18 @@ fn selfhost_matches_the_rust_engine() {
             "{name}"
         );
     }
+    let boot = jtminus(
+        &["run", compiler.to_str().unwrap(), "--", "selfhost.jtm"],
+        None,
+    );
+    assert!(boot.status.success(), "{}", text(&boot.stderr));
+    assert_eq!(text(&boot.stdout), "42\n42\n");
+    let again = jtminus(
+        &["run", compiler.to_str().unwrap(), "--", "selfhost.jtm"],
+        None,
+    );
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(text(&again.stdout), text(&boot.stdout));
 }
 
 #[test]
@@ -658,6 +670,43 @@ fn model_reply_reads_the_configured_server() {
         .unwrap();
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "hi\n");
+}
+
+#[test]
+fn chat_reads_a_streamed_model_reply() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        use std::io::{Read, Write};
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let events = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"strea\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"med\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut body = String::new();
+        for piece in events.as_bytes().chunks(17) {
+            body.push_str(&format!("{:x}\r\n", piece.len()));
+            body.push_str(&String::from_utf8_lossy(piece));
+            body.push_str("\r\n");
+        }
+        body.push_str("0\r\n\r\n");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{body}"
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jtminus"));
+    let output = command
+        .env("JTMINUS_MODEL_URL", format!("http://127.0.0.1:{port}/v1"))
+        .env("JTMINUS_MODEL_KEY", "test-key")
+        .args(["run", example("chat.jtm").to_str().unwrap(), "--", "hello"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "streamed\n");
 }
 
 #[test]

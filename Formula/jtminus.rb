@@ -8,7 +8,7 @@
 # The sha256 lines are placeholders until a release exists. The release
 # workflow rewrites them from SHA256SUMS. To fill them by hand:
 #
-#   sh scripts/fill-checksums.sh SHA256SUMS 0.1.0
+#   sh scripts/fill-checksums.sh SHA256SUMS 1.0.0
 
 class Jtminus < Formula
   desc "JT- programming language"

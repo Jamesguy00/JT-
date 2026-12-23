@@ -1815,6 +1815,16 @@ task run_source (source: text, given: list of text) text.
   machine's output.
 .run_source
 
+task emit_output (out: text).
+  ask out != "".
+    ask out[len(out) - 1] == "\n".
+      show out[0..len(out) - 1].
+    else.
+      show out.
+    .ask
+  .ask
+.emit_output
+
 task format_source (source: text) text.
   hold tokens = lex(source).
   hold out = "".
@@ -1838,7 +1848,7 @@ task format_source (source: text) text.
 
 hold given = args().
 ask len(given) == 0.
-  show run_source("show 20 + 22.\nshow 6 * 7.\n", list[]).
+  emit_output(run_source("show 20 + 22.\nshow 6 * 7.\n", list[])).
 else ask given[0] == "fmt".
   pick read(given[1]).
     case done of source.
@@ -1880,7 +1890,7 @@ else ask given[0] == "tokens".
 else.
   pick read(given[0]).
     case done of source.
-      show run_source(source, given[1..len(given)]).
+      emit_output(run_source(source, given[1..len(given)])).
     case stuck of problem.
       show problem.
   .pick

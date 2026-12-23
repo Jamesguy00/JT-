@@ -244,7 +244,7 @@ These names exist before any program runs. They are not values.
 | `ws_connect(url)`, `ws_accept(request)`, `ws_send`, `ws_recv`, `ws_close` | WebSocket text frames. |
 | `db_open(path)`, `db_exec(id, sql)`, `db_query(id, sql)`, `db_close(id)` | SQLite. `db_query` returns a JSON list of rows. `db_exec` can run several statements. |
 | `pg_open(url)`, `pg_exec`, `pg_query`, `pg_close` | Postgres without TLS. A missing server is `stuck`. |
-| `model_reply(prompt)`, `model_stream(prompt)` | Calls `JTMINUS_MODEL_URL` with `JTMINUS_MODEL_KEY`. Read a stream with `sse_next`. |
+| `model_reply(prompt)`, `model_stream(prompt)` | Calls `JTMINUS_MODEL_URL` with `JTMINUS_MODEL_KEY`. Read a stream with `sse_next`. `examples/chat.jtm` joins the streamed pieces into one reply. |
 | `hmac(key, data)`, `random_bytes(n)`, `secret_hash(password, salt)`, `secret_ok(password, salt, hash)` | HMAC-SHA256, random bytes, and a salted password hash. |
 | `config_read(path)` | `outcome of text, text`. `done` is a JSON object of `key=value` lines. |
 | `job_push(text)`, `job_pop()` | An in-memory job list. `job_pop` is `miss` when the list is empty. |

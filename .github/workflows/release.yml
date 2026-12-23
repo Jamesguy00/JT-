@@ -1,5 +1,5 @@
 # Build jtminus when a version tag is pushed and attach the archives to a
-# GitHub Release. Tags look like v0.1.0 or v0.4.0.
+# GitHub Release. Tags look like v1.0.0.
 
 name: Release
 

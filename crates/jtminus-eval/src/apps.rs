@@ -379,7 +379,22 @@ struct Net {
 struct Chunked {
     stream: Box<dyn ReadWrite>,
     buffer: Vec<u8>,
+    raw: Vec<u8>,
+    headers: bool,
+    chunked: bool,
     done: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_chunk(stream: Box<dyn ReadWrite>) -> Chunked {
+    Chunked {
+        stream,
+        buffer: Vec::new(),
+        raw: Vec::new(),
+        headers: false,
+        chunked: false,
+        done: false,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -832,14 +847,7 @@ fn open_http(url: &str) -> Value {
     }
     let mut net = net().lock().expect("net");
     let id = next_id(&mut net);
-    net.chunks.insert(
-        id,
-        Chunked {
-            stream: conn,
-            buffer: Vec::new(),
-            done: false,
-        },
-    );
+    net.chunks.insert(id, open_chunk(conn));
     ok(Value::Int(id))
 }
 
@@ -872,19 +880,102 @@ fn read_sse(id: i64) -> Value {
         return err("sse_next needs an open stream");
     };
     loop {
+        prepare_sse(chunk);
         if let Some(event) = take_sse(&mut chunk.buffer) {
             return ok(Value::Str((event).into()));
         }
-        if chunk.done {
+        if chunk.done && chunk.headers {
             return ok(Value::Str((String::new()).into()));
         }
         let mut buf = [0u8; 1024];
         match chunk.stream.read(&mut buf) {
             Ok(0) => chunk.done = true,
-            Ok(n) => chunk.buffer.extend_from_slice(&buf[..n]),
+            Ok(n) => chunk.raw.extend_from_slice(&buf[..n]),
             Err(error) => return err(&error.to_string()),
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_sse(chunk: &mut Chunked) {
+    if !chunk.headers {
+        let Some((end, skip)) = header_end(&chunk.raw) else {
+            if chunk.done {
+                chunk.headers = true;
+                chunk.buffer.append(&mut chunk.raw);
+            }
+            return;
+        };
+        let head = String::from_utf8_lossy(&chunk.raw[..end]).to_ascii_lowercase();
+        chunk.chunked = head.contains("transfer-encoding: chunked");
+        chunk.raw.drain(..end + skip);
+        chunk.headers = true;
+    }
+    if chunk.chunked {
+        loop {
+            match take_http_chunk(&mut chunk.raw) {
+                ChunkStep::NeedMore => break,
+                ChunkStep::Data(bytes) => chunk.buffer.extend_from_slice(&bytes),
+                ChunkStep::End => {
+                    chunk.done = true;
+                    chunk.raw.clear();
+                    break;
+                }
+            }
+        }
+        if chunk.done {
+            chunk.raw.clear();
+        }
+    } else {
+        chunk.buffer.append(&mut chunk.raw);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn header_end(raw: &[u8]) -> Option<(usize, usize)> {
+    if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+        return Some((end, 4));
+    }
+    raw.windows(2)
+        .position(|window| window == b"\n\n")
+        .map(|end| (end, 2))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum ChunkStep {
+    NeedMore,
+    Data(Vec<u8>),
+    End,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn take_http_chunk(raw: &mut Vec<u8>) -> ChunkStep {
+    let Some(line_end) = raw.iter().position(|byte| *byte == b'\n') else {
+        return ChunkStep::NeedMore;
+    };
+    let line = String::from_utf8_lossy(&raw[..line_end]);
+    let size_text = line.trim().split(';').next().unwrap_or("").trim();
+    let Ok(size) = usize::from_str_radix(size_text, 16) else {
+        return ChunkStep::End;
+    };
+    let data_at = line_end + 1;
+    if size == 0 {
+        raw.drain(..data_at.min(raw.len()));
+        return ChunkStep::End;
+    }
+    if raw.len() < data_at + size {
+        return ChunkStep::NeedMore;
+    }
+    let data = raw[data_at..data_at + size].to_vec();
+    let mut consumed = data_at + size;
+    if raw.get(consumed) == Some(&b'\r') {
+        consumed += 1;
+    }
+    if raw.get(consumed) == Some(&b'\n') {
+        consumed += 1;
+    }
+    raw.drain(..consumed);
+    ChunkStep::Data(data)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -947,14 +1038,7 @@ fn tls_connect(host: &str, port: u16) -> Value {
         Ok(conn) => {
             let mut net = net().lock().expect("net");
             let id = next_id(&mut net);
-            net.chunks.insert(
-                id,
-                Chunked {
-                    stream: conn,
-                    buffer: Vec::new(),
-                    done: false,
-                },
-            );
+            net.chunks.insert(id, open_chunk(conn));
             ok(Value::Int(id))
         }
         Err(message) => err(&message),
@@ -1034,14 +1118,7 @@ fn ws_connect(url: &str) -> Value {
     // The boxed stream is stored as a chunk reader. Frames are read later.
     let mut net = net().lock().expect("net");
     let id = next_id(&mut net);
-    net.chunks.insert(
-        id,
-        Chunked {
-            stream: conn,
-            buffer: Vec::new(),
-            done: false,
-        },
-    );
+    net.chunks.insert(id, open_chunk(conn));
     ok(Value::Int(id))
 }
 
@@ -1131,14 +1208,7 @@ fn ws_accept(id: i64) -> Value {
     }
     let mut net = net().lock().expect("net");
     let sock = next_id(&mut net);
-    net.chunks.insert(
-        sock,
-        Chunked {
-            stream: Box::new(stream),
-            buffer: Vec::new(),
-            done: false,
-        },
-    );
+    net.chunks.insert(sock, open_chunk(Box::new(stream)));
     ok(Value::Int(sock))
 }
 
@@ -1353,14 +1423,7 @@ fn model_stream(prompt: &str) -> Value {
     }
     let mut net = net().lock().expect("net");
     let id = next_id(&mut net);
-    net.chunks.insert(
-        id,
-        Chunked {
-            stream: conn,
-            buffer: Vec::new(),
-            done: false,
-        },
-    );
+    net.chunks.insert(id, open_chunk(conn));
     ok(Value::Int(id))
 }
 
